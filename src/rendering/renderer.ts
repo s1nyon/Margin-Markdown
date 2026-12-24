@@ -1,4 +1,5 @@
 import createDOMPurify from "dompurify";
+import { highlightCode } from "./code-highlight";
 import { mathPlugin, plainMath } from "./math-plugin";
 import MarkdownIt from "markdown-it";
 import { notesPlugin, imageURL, type PreviewEnv } from "./notes-plugin";
@@ -77,6 +78,7 @@ function createMarkdownParser(latex: boolean, breaks: boolean): MarkdownIt.Markd
     breaks,
     linkify: true,
     typographer: false,
+    highlight: highlightCode,
   });
   parser.validateLink = url => imageURL.test(url) || isAllowedLink(url);
   const normalize = parser.normalizeLink.bind(parser);

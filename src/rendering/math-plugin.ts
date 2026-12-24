@@ -1,7 +1,7 @@
 import katex from "katex";
 import type MarkdownIt from "markdown-it";
 
-const environment = /^\\begin\{((?:equation|align|gather)\*?|cases|aligned|gathered)\}/;
+const environment = /^\\begin\{((?:equation|align|gather|multline|flalign|eqnarray|alignat)\*?|cases|aligned|gathered|split|subequations|[pbvBV]?matrix|array)\}/;
 const LIMIT = 16384;
 
 function opening(source: string, at: number) {
@@ -10,9 +10,17 @@ function opening(source: string, at: number) {
   if (source.startsWith("\\(", at)) return { left: "\\(", right: "\\)", display: false };
   if (source.startsWith("\\[", at)) return { left: "\\[", right: "\\]", display: true };
   if (source.startsWith("\\begin{", at)) {
-    const match = source.slice(at, at + 32).match(environment);
+    const match = source.slice(at, at + 40).match(environment);
     if (match) return { left: match[0], right: "\\end{" + match[1] + "}", display: true };
   }
+}
+
+function isBlankLineBreak(source: string, index: number): boolean {
+  if (source[index] !== "\n" && source[index] !== "\r") return false;
+  let next = index + 1;
+  if (source[index] === "\r" && source[next] === "\n") next++;
+  while (source[next] === " " || source[next] === "\t") next++;
+  return source[next] === "\n" || source[next] === "\r";
 }
 
 function scan(source: string, at: number, max: number) {
@@ -23,7 +31,13 @@ function scan(source: string, at: number, max: number) {
   const limit = Math.min(max, start + LIMIT);
   for (let i = start; i < limit; i++) {
     if (source.startsWith(right, i) && i + right.length <= max) {
-      if (left === "$" && (source[i + 1] === "$" || /\d/.test(source[i + 1] ?? ""))) return;
+      if (left === "$") {
+        // Avoid matching currency like "$5 to $10" or "$50, let $x=1$".
+        if (source[i + 1] === "$" || /\d/.test(source[i + 1] ?? "")) return;
+        if (/\s/.test(source[i - 1] ?? "") && /[a-zA-Z0-9\\({[]/.test(source[i + 1] ?? "")) {
+          return;
+        }
+      }
       const end = i + right.length;
       const body = source.slice(start, i).trim();
       if (!body) return;
@@ -31,14 +45,36 @@ function scan(source: string, at: number, max: number) {
       return { raw, end, display, tex: left.startsWith("\\begin") ? raw : body };
     }
     if (source[i] === "\\") i++;
-    else if (source.charCodeAt(i) === 96 || (source[i] === "\n" && source[i + 1] === "\n")) return;
+    else if (!display && (source.charCodeAt(i) === 96 || isBlankLineBreak(source, i))) return;
   }
 }
 
+function normalizeTex(tex: string): string {
+  // Strip \label{...} and map common AMS/LaTeX environments unsupported by KaTeX.
+  return tex
+    .replace(/\\label\{[^{}]*\}/g, "")
+    .replace(/\\begin\{multline\*?\}/g, "\\begin{gathered}")
+    .replace(/\\end\{multline\*?\}/g, "\\end{gathered}")
+    .replace(/\\begin\{eqnarray\*?\}/g, "\\begin{aligned}")
+    .replace(/\\end\{eqnarray\*?\}/g, "\\end{aligned}")
+    .replace(/\\begin\{flalign(\*?)\}/g, "\\begin{align$1}")
+    .replace(/\\end\{flalign(\*?)\}/g, "\\end{align$1}")
+    .replace(/\\begin\{subequations\}|\\end\{subequations\}/g, "");
+}
+
 function render(tex: string, displayMode: boolean): string {
-  return katex.renderToString(tex, {
-    displayMode, output: "htmlAndMathml", throwOnError: false, strict: "ignore",
-    trust: false, maxExpand: 1000, maxSize: 20, macros: { "\\bm": "\\boldsymbol{#1}" },
+  return katex.renderToString(normalizeTex(tex), {
+    displayMode,
+    output: "htmlAndMathml",
+    throwOnError: false,
+    strict: "ignore",
+    trust: false,
+    maxExpand: 1000,
+    maxSize: 20,
+    macros: {
+      "\\bm": "\\boldsymbol{#1}",
+      "\\mathbbm": "\\mathbb{#1}",
+    },
   });
 }
 
@@ -61,7 +97,8 @@ export function mathPlugin(md: MarkdownIt.MarkdownIt): void {
     const pair = opening(state.src, pos);
     if (!pair?.display || state.sCount[start] - state.blkIndent >= 4) return false;
     for (let line = start; line < end; line++) {
-      if (state.isEmpty(line) || state.sCount[line] < state.blkIndent || state.eMarks[line] - pos > LIMIT) break;
+      if (state.eMarks[line] - pos > LIMIT) break;
+      if (!state.isEmpty(line) && state.sCount[line] < state.blkIndent) break;
       if (!state.src.slice(state.bMarks[line], state.eMarks[line]).trimEnd().endsWith(pair.right)) continue;
       if (line === start && state.src.slice(pos, state.eMarks[line]).trimEnd() === pair.left) continue;
       const body = state.getLines(start, line + 1, state.blkIndent, false).trim();

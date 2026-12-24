@@ -170,5 +170,23 @@ describe("PluginController annotation type settings", () => {
     expect(session.setRenderingPreferences.mock.calls.at(-1)?.[0]).toMatchObject({
       cardWidth: 340,
     });
+
+    // Verify imageMaxWidth preference binding
+    const maxWidthSelect = document.createElement("select");
+    maxWidthSelect.dataset.zmmImageSetting = "maxWidth";
+    for (const val of ["1200", "1600", "2400", "0"]) {
+      const opt = document.createElement("option");
+      opt.value = val;
+      maxWidthSelect.append(opt);
+    }
+    pane.append(maxWidthSelect);
+    controller.registerPreferencePaneWindow(window);
+    maxWidthSelect.value = "2400";
+    maxWidthSelect.dispatchEvent(new Event("change", { bubbles: true }));
+    expect((Zotero as any).Prefs.set).toHaveBeenCalledWith(
+      "extensions.zotero.marginmarkdown.images.maxWidth",
+      2400,
+      true,
+    );
   });
 });

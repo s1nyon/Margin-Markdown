@@ -1,127 +1,442 @@
 #zotero-prefpane-marginmarkdown {
-  max-width: 720px;
+  --zmm-pref-surface: color-mix(in srgb, Canvas 96%, CanvasText 4%);
+  --zmm-pref-card: Canvas;
+  --zmm-pref-border: color-mix(in srgb, currentColor 12%, transparent);
+  --zmm-pref-border-strong: color-mix(in srgb, currentColor 20%, transparent);
+  --zmm-pref-muted: color-mix(in srgb, currentColor 62%, transparent);
+  --zmm-pref-hover: color-mix(in srgb, currentColor 5%, transparent);
+  --zmm-pref-accent: #4f46e5;
+  max-width: 740px;
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Noto Sans SC", "Segoe UI", system-ui, sans-serif;
 }
 
 #zotero-prefpane-marginmarkdown .zmm-prefs-brand {
   display: flex;
   align-items: center;
-  gap: 13px;
-  margin: 0 0 16px;
-  padding: 5px 2px 12px;
-  border-bottom: 1px solid color-mix(in srgb, currentColor 14%, transparent);
+  gap: 14px;
+  margin: 0 0 18px;
+  padding: 4px 2px 14px;
+  border-bottom: 1px solid var(--zmm-pref-border);
 }
 
 #zotero-prefpane-marginmarkdown .zmm-prefs-brand img {
   display: block;
-  flex: 0 0 48px;
-  width: 48px;
-  height: 48px;
-  border-radius: 13px;
+  flex: 0 0 44px;
+  width: 44px;
+  height: 44px;
+  border-radius: 11px;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08);
 }
 
-#zotero-prefpane-marginmarkdown .zmm-prefs-brand span {
-  display: grid;
-  gap: 4px;
+#zotero-prefpane-marginmarkdown .zmm-prefs-brand-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
 }
 
 #zotero-prefpane-marginmarkdown .zmm-prefs-brand strong {
   font-size: 17px;
-  letter-spacing: -.2px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
 }
 
 #zotero-prefpane-marginmarkdown .zmm-prefs-brand small {
-  color: color-mix(in srgb, currentColor 68%, transparent);
+  color: var(--zmm-pref-muted);
+  font-size: 12.5px;
   line-height: 1.4;
 }
 
-#zotero-prefpane-marginmarkdown .zmm-prefs-heading {
-  margin-block: 0 6px;
+#zotero-prefpane-marginmarkdown .zmm-prefs-card {
+  margin: 0 0 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--zmm-pref-border);
+  border-radius: 12px;
+  background: var(--zmm-pref-surface);
 }
 
-#zotero-prefpane-marginmarkdown .zmm-prefs-description {
-  max-width: 620px;
-  margin-bottom: 8px;
-  color: color-mix(in srgb, currentColor 68%, transparent);
+#zotero-prefpane-marginmarkdown .zmm-prefs-heading {
+  margin: 0 0 4px;
+  font-size: 13.5px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-prefs-description,
+#zotero-prefpane-marginmarkdown .zmm-prefs-sub {
+  margin: 0 0 10px;
+  color: var(--zmm-pref-muted);
+  font-size: 12px;
   line-height: 1.5;
+}
+
+/* ── Live Demo Preview ──────────────────────────────────────────────────── */
+#zotero-prefpane-marginmarkdown .zmm-demo-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-header .zmm-prefs-sub {
+  margin-bottom: 0;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-theme-switch {
+  display: inline-flex;
+  padding: 2px;
+  border-radius: 8px;
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  flex-shrink: 0;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-theme-btn {
+  padding: 3px 10px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--zmm-pref-muted);
+  font: 500 11.5px/1.4 inherit;
+  cursor: pointer;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-theme-btn.zmm-active {
+  background: var(--zmm-pref-card);
+  color: CanvasText;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.1);
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-stage {
+  display: flex;
+  justify-content: center;
+  padding: 18px 16px;
+  border-radius: 10px;
+  border: 1px solid var(--zmm-pref-border);
+  background: #f3f4f6;
+  overflow-x: auto;
+  transition: background-color 0.16s ease;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-stage.zmm-demo-dark {
+  background: #14161a;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-card {
+  position: relative;
+  box-sizing: border-box;
+  width: var(--zmm-demo-width, 300px);
+  max-width: 100%;
+  padding: 11px 14px 11px 17px;
+  border-radius: 12px;
+  border: 1px solid rgba(15, 23, 42, 0.09);
+  background: rgba(255, 255, 255, 0.98);
+  color: #18181b;
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.05), 0 6px 18px rgba(15, 23, 42, 0.07);
+  font-size: var(--zmm-demo-font, 13px);
+  line-height: 1.55;
+  transition: width 0.12s ease, background-color 0.16s ease, color 0.16s ease;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-stage.zmm-demo-dark .zmm-demo-card {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: #1e2025;
+  color: #eceef2;
+  box-shadow: 0 4px 20px rgba(0, 0, 0, 0.42);
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-accent {
+  position: absolute;
+  left: 6px;
+  top: 10px;
+  bottom: 10px;
+  width: 3px;
+  border-radius: 999px;
+  background: #f59e0b;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-h {
+  margin: 0 0 5px;
+  font-size: 1em;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-card.zmm-demo-compact .zmm-demo-h {
+  font-size: 1.12em;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-card.zmm-demo-plain-md .zmm-demo-h {
+  font-size: 1em;
+  font-weight: 400;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-card.zmm-demo-plain-md .zmm-demo-h::before {
+  content: "### ";
+  opacity: 0.6;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-card.zmm-demo-plain-md .zmm-demo-strong {
+  font-weight: 400;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-p {
+  margin: 0 0 6px;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-math-rendered {
+  font-family: "KaTeX_Math", Georgia, "Times New Roman", serif;
+  font-style: italic;
+  font-size: var(--zmm-demo-math, 14px);
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-math-raw {
+  display: none;
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.9em;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-card.zmm-demo-plain-latex .zmm-demo-math-rendered {
+  display: none;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-card.zmm-demo-plain-latex .zmm-demo-math-raw {
+  display: inline;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-card.zmm-demo-no-breaks .zmm-demo-br {
+  display: none;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-card.zmm-demo-no-breaks .zmm-demo-lines span + br + span::before {
+  content: " ";
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(15, 23, 42, 0.06);
+  font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace;
+  font-size: 0.88em;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-stage.zmm-demo-dark .zmm-demo-code {
+  background: rgba(255, 255, 255, 0.1);
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-task {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.94em;
+  opacity: 0.85;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-demo-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  border-radius: 4px;
+  background: var(--zmm-pref-accent);
+  color: #ffffff;
+  font-size: 10px;
+  line-height: 1;
+}
+
+/* ── Modern Toggle Switches & Controls ──────────────────────────────────── */
+#zotero-prefpane-marginmarkdown .zmm-switch {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  flex: 0 0 34px;
+  width: 34px;
+  height: 20px;
+  margin: 0;
+  border: 1px solid var(--zmm-pref-border-strong);
+  border-radius: 999px;
+  background: color-mix(in srgb, currentColor 12%, transparent);
+  cursor: pointer;
+  transition: background-color 0.16s ease, border-color 0.16s ease;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-switch::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: #ffffff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition: transform 0.16s ease;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-switch:checked {
+  background: var(--zmm-pref-accent);
+  border-color: var(--zmm-pref-accent);
+}
+
+#zotero-prefpane-marginmarkdown .zmm-switch:checked::after {
+  transform: translateX(14px);
 }
 
 #zotero-prefpane-marginmarkdown .zmm-prefs-type-list {
   display: grid;
   grid-template-columns: repeat(2, minmax(180px, 1fr));
-  gap: 4px 18px;
-  max-width: 560px;
+  gap: 6px 14px;
 }
 
 #zotero-prefpane-marginmarkdown .zmm-prefs-type-row {
   display: flex;
   align-items: center;
-  gap: 9px;
-  min-height: 32px;
-  padding: 2px 5px;
-  border-radius: 5px;
+  gap: 10px;
+  min-height: 34px;
+  padding: 4px 8px;
+  border-radius: 8px;
+  font-size: 13px;
   cursor: pointer;
+  transition: background-color 0.12s ease;
 }
 
 #zotero-prefpane-marginmarkdown .zmm-prefs-type-row:hover {
-  background: color-mix(in srgb, currentColor 7%, transparent);
+  background: var(--zmm-pref-hover);
 }
 
-#zotero-prefpane-marginmarkdown .zmm-prefs-type-row input {
-  margin: 0;
-  accent-color: #4f46e5;
+#zotero-prefpane-marginmarkdown .zmm-prefs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
 #zotero-prefpane-marginmarkdown .zmm-prefs-option-row {
   display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  max-width: 620px;
-  padding: 5px;
-  border-radius: 5px;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding: 8px;
+  border-radius: 8px;
   cursor: pointer;
+  transition: background-color 0.12s ease;
 }
 
 #zotero-prefpane-marginmarkdown .zmm-prefs-option-row:hover {
-  background: color-mix(in srgb, currentColor 7%, transparent);
+  background: var(--zmm-pref-hover);
 }
 
-#zotero-prefpane-marginmarkdown .zmm-prefs-option-row input {
-  margin: 2px 0 0;
-  accent-color: #4f46e5;
+#zotero-prefpane-marginmarkdown .zmm-prefs-option-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
 }
 
-#zotero-prefpane-marginmarkdown .zmm-prefs-option-row span {
-  display: grid;
-  gap: 3px;
+#zotero-prefpane-marginmarkdown .zmm-prefs-option-copy strong {
+  font-size: 13px;
+  font-weight: 500;
 }
 
-#zotero-prefpane-marginmarkdown .zmm-prefs-option-row small {
-  color: color-mix(in srgb, currentColor 68%, transparent);
+#zotero-prefpane-marginmarkdown .zmm-prefs-option-copy small {
+  color: var(--zmm-pref-muted);
+  font-size: 11.5px;
   line-height: 1.45;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-prefs-sliders {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--zmm-pref-border);
 }
 
 #zotero-prefpane-marginmarkdown .zmm-prefs-range-row {
   display: grid;
-  grid-template-columns: 100px minmax(180px, 360px) 48px;
+  grid-template-columns: 88px minmax(180px, 1fr) 54px;
   align-items: center;
   gap: 12px;
-  max-width: 560px;
-  padding: 5px;
+  padding: 5px 8px;
+  font-size: 13px;
 }
 
-#zotero-prefpane-marginmarkdown .zmm-prefs-range-row input {
+#zotero-prefpane-marginmarkdown .zmm-prefs-range-row input[type="range"] {
   margin: 0;
-  accent-color: #4f46e5;
+  accent-color: var(--zmm-pref-accent);
+  cursor: pointer;
 }
 
-#zotero-prefpane-marginmarkdown .zmm-prefs-range-row output {
-  text-align: end;
+#zotero-prefpane-marginmarkdown .zmm-range-badge {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 6px;
+  background: color-mix(in srgb, currentColor 7%, transparent);
+  text-align: center;
+  font-size: 11.5px;
   font-variant-numeric: tabular-nums;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-select {
+  padding: 5px 10px;
+  border: 1px solid var(--zmm-pref-border-strong);
+  border-radius: 8px;
+  background: var(--zmm-pref-card);
+  color: CanvasText;
+  font: 12.5px/1.4 inherit;
+  cursor: pointer;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-prefs-stats-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 9px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--zmm-pref-border);
+  background: var(--zmm-pref-card);
+}
+
+#zotero-prefpane-marginmarkdown .zmm-prefs-stats-text {
+  font-size: 12px;
+  color: var(--zmm-pref-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-prefs-stats-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-prefs-btn {
+  padding: 4px 10px;
+  border: 1px solid var(--zmm-pref-border-strong);
+  border-radius: 7px;
+  background: var(--zmm-pref-surface);
+  color: CanvasText;
+  font: 500 12px/1.4 inherit;
+  cursor: pointer;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-prefs-btn:hover:not(:disabled) {
+  background: var(--zmm-pref-hover);
+}
+
+#zotero-prefpane-marginmarkdown .zmm-prefs-btn:disabled {
+  opacity: 0.48;
+  cursor: default;
+}
+
+#zotero-prefpane-marginmarkdown .zmm-prefs-btn-danger:not(:disabled) {
+  border-color: rgba(220, 38, 38, 0.35);
+  color: #dc2626;
 }
 
 @media (max-width: 620px) {
   #zotero-prefpane-marginmarkdown .zmm-prefs-type-list {
     grid-template-columns: 1fr;
   }
-
 }

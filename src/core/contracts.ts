@@ -59,11 +59,22 @@ export class ImageStoreError extends Error {
   }
 }
 
+export interface ImageStorageStats {
+  readonly archiveNotes: number;
+  readonly totalImages: number;
+  readonly localFiles: number;
+  readonly totalBytes: number;
+  readonly unreferencedImages: number;
+}
+
 export interface ImageService {
   /** The local annotation item ID, not the PDF ID. */
   importImage(annotationID: number, blob: Blob): Promise<{ key: string }>;
   /** Resolve in the library of this PDF. The view owns any object URL it creates. */
   resolve(attachmentID: number, key: string): Promise<Blob>;
+  setMaxWidth?(maxWidth: number): void;
+  getStats?(): Promise<ImageStorageStats>;
+  cleanupUnreferencedImages?(): Promise<{ removed: number; freedBytes: number }>;
 }
 
 export interface ReaderBackend {

@@ -7,3 +7,4 @@ src/rendering/katex-styles.generated.ts
 releases/
 .env
 .scaffold/
+.DS_Store

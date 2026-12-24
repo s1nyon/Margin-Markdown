@@ -45,6 +45,41 @@ export function notesPlugin(md: MarkdownIt.MarkdownIt): void {
     return true;
   });
 
+  // Academic highlight syntax: ==highlighted text==
+  md.inline.ruler.before("emphasis", "zmm_mark", (state, silent) => {
+    if (state.src.charCodeAt(state.pos) !== 0x3d || state.src.charCodeAt(state.pos + 1) !== 0x3d) {
+      return false;
+    }
+    const start = state.pos + 2;
+    if (start >= state.posMax || state.src[start] === "=" || /\s/.test(state.src[start]!)) {
+      return false;
+    }
+    let close = -1;
+    for (let i = start; i + 1 < state.posMax; i++) {
+      if (state.src[i] === "\\") { i++; continue; }
+      if (state.src.charCodeAt(i) === 0x3d && state.src.charCodeAt(i + 1) === 0x3d) {
+        if (!/\s/.test(state.src[i - 1]!)) {
+          close = i;
+          break;
+        }
+      }
+    }
+    if (close < 0) return false;
+    if (!silent) {
+      const openTok = state.push("mark_open", "mark", 1);
+      openTok.markup = "==";
+      const oldPosMax = state.posMax;
+      state.pos = start;
+      state.posMax = close;
+      state.md.inline.tokenize(state);
+      state.posMax = oldPosMax;
+      const closeTok = state.push("mark_close", "mark", -1);
+      closeTok.markup = "==";
+    }
+    state.pos = close + 2;
+    return true;
+  });
+
   md.core.ruler.after("inline", "zmm_tasks", state => {
     const env = state.env as PreviewEnv;
     let lines: number[] | undefined;

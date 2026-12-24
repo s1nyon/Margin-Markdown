@@ -22,6 +22,7 @@ declare namespace _ZoteroTypes {
       "rendering.compactHeadings": boolean;
       "rendering.breaks": boolean;
       "rendering.allowRemoteImages": boolean;
+      "images.maxWidth": number;
     };
   }
 }

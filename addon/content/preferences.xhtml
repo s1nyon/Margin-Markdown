@@ -1,34 +1,64 @@
 <vbox id="zotero-prefpane-marginmarkdown"
       xmlns:html="http://www.w3.org/1999/xhtml"
-      onload="Zotero.MarginMarkdown.controller.registerPreferencePaneWindow(window)">
+      onload="Zotero.MarginMarkdown.controller.registerPreferencePaneWindow(window); (function(){var r=document.getElementById('zotero-prefpane-marginmarkdown');if(!r||r.dataset.zmmDemoBound==='1')return;r.dataset.zmmDemoBound='1';var card=r.querySelector('.zmm-demo-card');var stage=r.querySelector('.zmm-demo-stage');var sync=function(){if(!card)return;var g=function(k){return r.querySelector('[data-zmm-render-setting=&quot;'+k+'&quot;]');};var w=Number((g('cardWidth')||{}).value)||300;var f=Number((g('previewFontSize')||{}).value)||100;var m=Number((g('mathScale')||{}).value)||100;var md=g('markdown')?g('markdown').checked:true;var lx=g('latex')?g('latex').checked:true;var ch=g('compactHeadings')?g('compactHeadings').checked:true;var br=g('breaks')?g('breaks').checked:true;card.style.setProperty('--zmm-demo-width',w+'px');card.style.setProperty('--zmm-demo-font',(13*f/100)+'px');card.style.setProperty('--zmm-demo-math',(13*f*1.08*m/10000)+'px');card.classList.toggle('zmm-demo-compact',ch);card.classList.toggle('zmm-demo-plain-md',!md);card.classList.toggle('zmm-demo-plain-latex',!lx);card.classList.toggle('zmm-demo-no-breaks',!br);};r.addEventListener('input',sync);r.addEventListener('change',sync);r.querySelectorAll('[data-zmm-demo-theme]').forEach(function(b){b.addEventListener('click',function(){var dark=b.dataset.zmmDemoTheme==='dark';if(stage)stage.classList.toggle('zmm-demo-dark',dark);r.querySelectorAll('[data-zmm-demo-theme]').forEach(function(x){x.classList.toggle('zmm-active',x===b);});});});sync();})()">
   <html:header class="zmm-prefs-brand">
     <html:img src="chrome://marginmarkdown/content/icons/margin-markdown.svg"
               alt=""
-              width="48"
-              height="48" />
-    <html:span>
+              width="44"
+              height="44" />
+    <html:div class="zmm-prefs-brand-copy">
       <html:strong>Margin Markdown</html:strong>
-      <html:small>Zotero PDF 页边的 Markdown 批注</html:small>
-    </html:span>
+      <html:small>Zotero PDF 页边的现代 Markdown、LaTeX 与图片批注</html:small>
+    </html:div>
   </html:header>
 
-  <groupbox data-search-strings-raw="页边批注,旁注,批注类型,高亮,下划线,划线,便签,文字,图片,区域,图标,尺寸,缩小">
+  <html:section class="zmm-prefs-card zmm-demo-section"
+                data-search-strings-raw="实时预览,示例,卡片,浅色,深色,主题">
+    <html:div class="zmm-demo-header">
+      <html:div>
+        <html:h2 class="zmm-prefs-heading">实时卡片预览</html:h2>
+        <html:p class="zmm-prefs-sub">拖动下方宽度与字号滑块时，示例卡片会即时反映排版效果。</html:p>
+      </html:div>
+      <html:div class="zmm-demo-theme-switch" role="group" aria-label="示例主题">
+        <html:button type="button" class="zmm-demo-theme-btn zmm-active" data-zmm-demo-theme="light">浅色</html:button>
+        <html:button type="button" class="zmm-demo-theme-btn" data-zmm-demo-theme="dark">深色</html:button>
+      </html:div>
+    </html:div>
+    <html:div class="zmm-demo-stage">
+      <html:article class="zmm-demo-card zmm-demo-compact">
+        <html:span class="zmm-demo-accent" aria-hidden="true"></html:span>
+        <html:div class="zmm-demo-body">
+          <html:h3 class="zmm-demo-h">关键推导</html:h3>
+          <html:p class="zmm-demo-p">
+            这是<html:strong class="zmm-demo-strong">“核心假设”：</html:strong>设
+            <html:span class="zmm-demo-math-rendered">x = 1</html:span><html:code class="zmm-demo-math-raw">$x=1$</html:code>，
+            可直接使用 <html:code class="zmm-demo-code">Cmd+V</html:code> 粘贴截图。
+          </html:p>
+          <html:p class="zmm-demo-p zmm-demo-lines">
+            <html:span>第一行说明</html:span><html:br class="zmm-demo-br" /><html:span>第二行自动换行</html:span>
+          </html:p>
+          <html:div class="zmm-demo-task">
+            <html:span class="zmm-demo-check" aria-hidden="true">✓</html:span>
+            <html:span>支持预览区直接勾选任务项</html:span>
+          </html:div>
+        </html:div>
+      </html:article>
+    </html:div>
+  </html:section>
+
+  <groupbox class="zmm-prefs-card"
+            data-search-strings-raw="页边批注,旁注,批注类型,高亮,下划线,划线,便签,文字,图片,区域">
     <label>
-      <html:h2 class="zmm-prefs-heading">旁注显示</html:h2>
+      <html:h2 class="zmm-prefs-heading">显示的批注类型</html:h2>
     </label>
     <description class="zmm-prefs-description">
       选择需要显示在 PDF 页面两侧的 Zotero 批注类型。修改会立即应用到所有已打开的 PDF。
     </description>
-  </groupbox>
-
-  <groupbox>
-    <label>
-      <html:h2 class="zmm-prefs-heading">显示的批注类型</html:h2>
-    </label>
     <html:div class="zmm-prefs-type-list">
       <html:label class="zmm-prefs-type-row" for="zmm-prefs-type-highlight">
         <html:input id="zmm-prefs-type-highlight"
                     type="checkbox"
+                    class="zmm-switch"
                     data-zmm-type="highlight"
                     preference="extensions.zotero.marginmarkdown.types.highlight" />
         <html:span>高亮</html:span>
@@ -36,6 +66,7 @@
       <html:label class="zmm-prefs-type-row" for="zmm-prefs-type-underline">
         <html:input id="zmm-prefs-type-underline"
                     type="checkbox"
+                    class="zmm-switch"
                     data-zmm-type="underline"
                     preference="extensions.zotero.marginmarkdown.types.underline" />
         <html:span>下划线</html:span>
@@ -43,6 +74,7 @@
       <html:label class="zmm-prefs-type-row" for="zmm-prefs-type-note">
         <html:input id="zmm-prefs-type-note"
                     type="checkbox"
+                    class="zmm-switch"
                     data-zmm-type="note"
                     preference="extensions.zotero.marginmarkdown.types.note" />
         <html:span>便签</html:span>
@@ -50,6 +82,7 @@
       <html:label class="zmm-prefs-type-row" for="zmm-prefs-type-text">
         <html:input id="zmm-prefs-type-text"
                     type="checkbox"
+                    class="zmm-switch"
                     data-zmm-type="text"
                     preference="extensions.zotero.marginmarkdown.types.text" />
         <html:span>文字批注</html:span>
@@ -57,6 +90,7 @@
       <html:label class="zmm-prefs-type-row" for="zmm-prefs-type-image">
         <html:input id="zmm-prefs-type-image"
                     type="checkbox"
+                    class="zmm-switch"
                     data-zmm-type="image"
                     preference="extensions.zotero.marginmarkdown.types.image" />
         <html:span>图片与区域</html:span>
@@ -64,93 +98,155 @@
     </html:div>
   </groupbox>
 
-  <groupbox>
+  <groupbox class="zmm-prefs-card"
+            data-search-strings-raw="Markdown,公式,LaTeX,换行,图片,外链,标题,宽度,字号">
+    <label>
+      <html:h2 class="zmm-prefs-heading">Markdown、公式与图片</html:h2>
+    </label>
+    <html:div class="zmm-prefs-list">
+      <html:label class="zmm-prefs-option-row" for="zmm-prefs-render-markdown">
+        <html:span class="zmm-prefs-option-copy">
+          <html:strong>渲染 Markdown</html:strong>
+          <html:small>阅读时显示标题、表格、任务列表、引用、代码和链接；编辑时保留原始文本。</html:small>
+        </html:span>
+        <html:input id="zmm-prefs-render-markdown"
+                    type="checkbox"
+                    class="zmm-switch"
+                    data-zmm-render-setting="markdown"
+                    preference="extensions.zotero.marginmarkdown.rendering.markdown" />
+      </html:label>
+      <html:label class="zmm-prefs-option-row" for="zmm-prefs-render-breaks">
+        <html:span class="zmm-prefs-option-copy">
+          <html:strong>单回车自动换行</html:strong>
+          <html:small>将单个换行直接显示为换行，适合直接粘贴多行笔记与推导。</html:small>
+        </html:span>
+        <html:input id="zmm-prefs-render-breaks"
+                    type="checkbox"
+                    class="zmm-switch"
+                    data-zmm-render-setting="breaks"
+                    preference="extensions.zotero.marginmarkdown.rendering.breaks" />
+      </html:label>
+      <html:label class="zmm-prefs-option-row" for="zmm-prefs-render-latex">
+        <html:span class="zmm-prefs-option-copy">
+          <html:strong>渲染 LaTeX 公式</html:strong>
+          <html:small>宽松支持 $…$、$$…$$、\(…\)、\[…\] 及裸 align / equation 环境。</html:small>
+        </html:span>
+        <html:input id="zmm-prefs-render-latex"
+                    type="checkbox"
+                    class="zmm-switch"
+                    data-zmm-render-setting="latex"
+                    preference="extensions.zotero.marginmarkdown.rendering.latex" />
+      </html:label>
+      <html:label class="zmm-prefs-option-row" for="zmm-prefs-allow-remote-images">
+        <html:span class="zmm-prefs-option-copy">
+          <html:strong>加载外部 HTTPS 图片</html:strong>
+          <html:small>默认仅渲染粘贴导入的 Zotero 原生图片；开启后允许加载外链 HTTPS 图片。</html:small>
+        </html:span>
+        <html:input id="zmm-prefs-allow-remote-images"
+                    type="checkbox"
+                    class="zmm-switch"
+                    data-zmm-render-setting="allowRemoteImages"
+                    preference="extensions.zotero.marginmarkdown.rendering.allowRemoteImages" />
+      </html:label>
+      <html:label class="zmm-prefs-option-row" for="zmm-prefs-compact-headings">
+        <html:span class="zmm-prefs-option-copy">
+          <html:strong>紧凑标题比例</html:strong>
+          <html:small>使用适合论文页边卡片的克制标题层级。</html:small>
+        </html:span>
+        <html:input id="zmm-prefs-compact-headings"
+                    type="checkbox"
+                    class="zmm-switch"
+                    data-zmm-render-setting="compactHeadings"
+                    preference="extensions.zotero.marginmarkdown.rendering.compactHeadings" />
+      </html:label>
+    </html:div>
+
+    <html:div class="zmm-prefs-sliders">
+      <html:label class="zmm-prefs-range-row" for="zmm-prefs-card-width">
+        <html:span>卡片宽度</html:span>
+        <html:input id="zmm-prefs-card-width"
+                    type="range"
+                    min="260"
+                    max="380"
+                    step="10"
+                    value="300"
+                    data-zmm-render-setting="cardWidth"
+                    preference="extensions.zotero.marginmarkdown.rendering.cardWidth" />
+        <html:output class="zmm-range-badge" data-zmm-render-output="cardWidth">300px</html:output>
+      </html:label>
+      <html:label class="zmm-prefs-range-row" for="zmm-prefs-preview-size">
+        <html:span>预览字号</html:span>
+        <html:input id="zmm-prefs-preview-size"
+                    type="range"
+                    min="80"
+                    max="160"
+                    step="5"
+                    value="100"
+                    data-zmm-render-setting="previewFontSize"
+                    preference="extensions.zotero.marginmarkdown.rendering.previewFontSize" />
+        <html:output class="zmm-range-badge" data-zmm-render-output="previewFontSize">100%</html:output>
+      </html:label>
+      <html:label class="zmm-prefs-range-row" for="zmm-prefs-math-size">
+        <html:span>公式字号</html:span>
+        <html:input id="zmm-prefs-math-size"
+                    type="range"
+                    min="80"
+                    max="160"
+                    step="5"
+                    value="100"
+                    data-zmm-render-setting="mathScale"
+                    preference="extensions.zotero.marginmarkdown.rendering.mathScale" />
+        <html:output class="zmm-range-badge" data-zmm-render-output="mathScale">100%</html:output>
+      </html:label>
+    </html:div>
+  </groupbox>
+
+  <groupbox class="zmm-prefs-card"
+            data-search-strings-raw="图片,压缩,存储,同步,清理,统计,去重">
+    <label>
+      <html:h2 class="zmm-prefs-heading">图片压缩与云同步存储</html:h2>
+    </label>
+    <html:div class="zmm-prefs-list">
+      <html:label class="zmm-prefs-option-row" for="zmm-prefs-image-max-width">
+        <html:span class="zmm-prefs-option-copy">
+          <html:strong>粘贴图片最大宽度</html:strong>
+          <html:small>自动压缩超宽截图并按内容哈希去重，节省 Zotero 云同步空间。</html:small>
+        </html:span>
+        <html:select id="zmm-prefs-image-max-width"
+                     class="zmm-select"
+                     data-zmm-image-setting="maxWidth"
+                     preference="extensions.zotero.marginmarkdown.images.maxWidth">
+          <html:option value="1200">1200px（紧凑）</html:option>
+          <html:option value="1600">1600px（推荐）</html:option>
+          <html:option value="2400">2400px（高清）</html:option>
+          <html:option value="0">保持原始尺寸</html:option>
+        </html:select>
+      </html:label>
+      <html:div class="zmm-prefs-stats-row">
+        <html:span class="zmm-prefs-stats-text" data-zmm-image-stats="">点击「刷新统计」查看当前图片占用</html:span>
+        <html:div class="zmm-prefs-stats-actions">
+          <html:button type="button" class="zmm-prefs-btn" data-zmm-image-action="refresh-stats">刷新统计</html:button>
+          <html:button type="button" class="zmm-prefs-btn zmm-prefs-btn-danger" data-zmm-image-action="cleanup" disabled="disabled">清理未引用图片</html:button>
+        </html:div>
+      </html:div>
+    </html:div>
+  </groupbox>
+
+  <groupbox class="zmm-prefs-card"
+            data-search-strings-raw="阅读器外观,图标,尺寸,缩小,便签">
     <label>
       <html:h2 class="zmm-prefs-heading">阅读器外观</html:h2>
     </label>
     <html:label class="zmm-prefs-option-row" for="zmm-prefs-compact-note-icons">
+      <html:span class="zmm-prefs-option-copy">
+        <html:strong>缩小原生便签图标</html:strong>
+        <html:small>将 PDF 页面上的原生便签图标缩小至 14px（强版本依赖，如遇异常请关闭）。</html:small>
+      </html:span>
       <html:input id="zmm-prefs-compact-note-icons"
                   type="checkbox"
+                  class="zmm-switch"
                   data-zmm-setting="compact-note-icons"
                   preference="extensions.zotero.marginmarkdown.compactNoteIcons" />
-      <html:span>
-        <html:strong>缩小便签图标</html:strong>
-        <html:small>缩小PDF页面原生便签图标到14px。</html:small>
-        <html:small>注：该功能有强版本依赖，如遇bug请关闭该选项。</html:small>
-      </html:span>
     </html:label>
   </groupbox>
-
-  <groupbox>
-    <label>
-      <html:h2 class="zmm-prefs-heading">Markdown 与公式</html:h2>
-    </label>
-    <html:label class="zmm-prefs-option-row" for="zmm-prefs-render-markdown">
-      <html:input id="zmm-prefs-render-markdown"
-                  type="checkbox"
-                  data-zmm-render-setting="markdown"
-                  preference="extensions.zotero.marginmarkdown.rendering.markdown" />
-      <html:span>
-        <html:strong>渲染 Markdown</html:strong>
-        <html:small>阅读时显示标题、列表、引用、代码和链接；编辑时仍显示原始文本。</html:small>
-      </html:span>
-    </html:label>
-    <html:label class="zmm-prefs-option-row" for="zmm-prefs-render-latex">
-      <html:input id="zmm-prefs-render-latex"
-                  type="checkbox"
-                  data-zmm-render-setting="latex"
-                  preference="extensions.zotero.marginmarkdown.rendering.latex" />
-      <html:span>
-        <html:strong>渲染 LaTeX</html:strong>
-        <html:small>支持 $…$、$$…$$、\(…\) 和 \[…\] 公式。</html:small>
-      </html:span>
-    </html:label>
-    <html:label class="zmm-prefs-option-row" for="zmm-prefs-compact-headings">
-      <html:input id="zmm-prefs-compact-headings"
-                  type="checkbox"
-                  data-zmm-render-setting="compactHeadings"
-                  preference="extensions.zotero.marginmarkdown.rendering.compactHeadings" />
-      <html:span>
-        <html:strong>紧凑标题</html:strong>
-        <html:small>使用适合论文页边卡片的标题比例。</html:small>
-      </html:span>
-    </html:label>
-    <html:label class="zmm-prefs-range-row" for="zmm-prefs-card-width">
-      <html:span>卡片宽度</html:span>
-      <html:input id="zmm-prefs-card-width"
-                  type="range"
-                  min="260"
-                  max="380"
-                  step="10"
-                  value="300"
-                  data-zmm-render-setting="cardWidth"
-                  preference="extensions.zotero.marginmarkdown.rendering.cardWidth" />
-      <html:output data-zmm-render-output="cardWidth">300px</html:output>
-    </html:label>
-    <html:label class="zmm-prefs-range-row" for="zmm-prefs-preview-size">
-      <html:span>预览字号</html:span>
-      <html:input id="zmm-prefs-preview-size"
-                  type="range"
-                  min="80"
-                  max="160"
-                  step="5"
-                  value="100"
-                  data-zmm-render-setting="previewFontSize"
-                  preference="extensions.zotero.marginmarkdown.rendering.previewFontSize" />
-      <html:output data-zmm-render-output="previewFontSize">100%</html:output>
-    </html:label>
-    <html:label class="zmm-prefs-range-row" for="zmm-prefs-math-size">
-      <html:span>公式字号</html:span>
-      <html:input id="zmm-prefs-math-size"
-                  type="range"
-                  min="80"
-                  max="160"
-                  step="5"
-                  value="100"
-                  data-zmm-render-setting="mathScale"
-                  preference="extensions.zotero.marginmarkdown.rendering.mathScale" />
-      <html:output data-zmm-render-output="mathScale">100%</html:output>
-    </html:label>
-  </groupbox>
-
 </vbox>

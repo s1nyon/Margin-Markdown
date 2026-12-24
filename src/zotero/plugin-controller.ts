@@ -12,6 +12,11 @@ const TOOLBAR_STYLE_ID = "zmm-toolbar-styles";
 const PREFERENCE_PANE_ROOT_ID = "zotero-prefpane-marginmarkdown";
 const COMPACT_NOTE_SETTING_SELECTOR = '[data-zmm-setting="compact-note-icons"]';
 const RENDER_SETTING_SELECTOR = "[data-zmm-render-setting]";
+const IMAGE_MAX_WIDTH_SELECTOR = '[data-zmm-image-setting="maxWidth"]';
+const IMAGE_STATS_SELECTOR = "[data-zmm-image-stats]";
+const IMAGE_REFRESH_STATS_SELECTOR = '[data-zmm-image-action="refresh-stats"]';
+const IMAGE_CLEANUP_SELECTOR = '[data-zmm-image-action="cleanup"]';
+const DEFAULT_IMAGE_MAX_WIDTH = 1600;
 const DEFAULT_RENDERING_PREFERENCES: RenderingPreferences = {
   markdown: true,
   breaks: true,
@@ -29,6 +34,7 @@ export class PluginController {
   private readonly preferenceDocuments = new Set<Document>();
   private visibleTypes = new Set<MarginAnnotationType>(MARGIN_ANNOTATION_TYPES);
   private compactNoteIcons = false;
+  private imageMaxWidth = DEFAULT_IMAGE_MAX_WIDTH;
   private renderingPreferences: RenderingPreferences = {
     ...DEFAULT_RENDERING_PREFERENCES,
   };
@@ -65,7 +71,7 @@ export class PluginController {
       if (type !== "item" || !["add", "modify", "delete", "trash"].includes(event)) {
         return;
       }
-      if (event === "modify" || event === "trash") this.store.refreshDrafts(ids);
+      if (event === "modify" || event === "trash" || event === "delete") this.store.refreshDrafts(ids);
       this.pruneSessions();
       for (const session of this.sessions.values()) void session.refresh();
     },
@@ -77,6 +83,8 @@ export class PluginController {
     this.enabled = this.readEnabledPreference();
     this.visibleTypes = this.readVisibleTypesPreference();
     this.compactNoteIcons = this.readCompactNoteIconsPreference();
+    this.imageMaxWidth = this.readImageMaxWidthPreference();
+    this.store.images.setMaxWidth(this.imageMaxWidth);
     this.renderingPreferences = this.readRenderingPreferences();
 
     await this.registerPreferencePane();
@@ -175,6 +183,59 @@ export class PluginController {
       const eventName = input.type === "range" ? "input" : "change";
       input.addEventListener(eventName, () => this.setRenderingPreference(input, key));
     });
+
+    const imageWidthControl = root.querySelector<HTMLSelectElement | HTMLInputElement>(
+      IMAGE_MAX_WIDTH_SELECTOR,
+    );
+    if (imageWidthControl) {
+      imageWidthControl.value = String(this.imageMaxWidth);
+      if (imageWidthControl.dataset.zmmBound !== "true") {
+        imageWidthControl.dataset.zmmBound = "true";
+        imageWidthControl.addEventListener("change", () => {
+          this.setImageMaxWidth(Number(imageWidthControl.value));
+        });
+      }
+    }
+
+    const statsEl = root.querySelector<HTMLElement>(IMAGE_STATS_SELECTOR);
+    const refreshBtn = root.querySelector<HTMLButtonElement>(IMAGE_REFRESH_STATS_SELECTOR);
+    const cleanupBtn = root.querySelector<HTMLButtonElement>(IMAGE_CLEANUP_SELECTOR);
+    if (statsEl && refreshBtn && refreshBtn.dataset.zmmBound !== "true") {
+      refreshBtn.dataset.zmmBound = "true";
+      const updateStats = async () => {
+        statsEl.textContent = "正在统计图片存储…";
+        if (cleanupBtn) cleanupBtn.disabled = true;
+        try {
+          const stats = await this.store.images.getStats();
+          statsEl.textContent = `归档笔记 ${stats.archiveNotes} 条 · 图片 ${stats.totalImages} 张 · 本机 ${formatBytes(stats.totalBytes)} · 未引用 ${stats.unreferencedImages} 张`;
+          if (cleanupBtn) cleanupBtn.disabled = stats.unreferencedImages === 0;
+        } catch (error) {
+          statsEl.textContent = "统计失败，请稍后重试";
+          (Zotero as any).logError?.(error);
+        }
+      };
+      refreshBtn.addEventListener("click", () => void updateStats());
+      if (cleanupBtn && cleanupBtn.dataset.zmmBound !== "true") {
+        cleanupBtn.dataset.zmmBound = "true";
+        cleanupBtn.addEventListener("click", async () => {
+          const confirmed = typeof win.confirm === "function"
+            ? win.confirm("将把当前未被批注引用的图片附件移入 Zotero 回收站。请确保所有设备已完成 Zotero 同步后再继续，是否执行？")
+            : true;
+          if (!confirmed) return;
+          cleanupBtn.disabled = true;
+          statsEl.textContent = "正在清理未引用图片…";
+          try {
+            const res = await this.store.images.cleanupUnreferencedImages();
+            statsEl.textContent = `已移入回收站 ${res.removed} 张（释放约 ${formatBytes(res.freedBytes)}）`;
+            await updateStats();
+          } catch (error) {
+            statsEl.textContent = "清理失败，请检查文库写入权限";
+            (Zotero as any).logError?.(error);
+          }
+        });
+      }
+      void updateStats();
+    }
   }
 
   private async ensureSession(reader: any): Promise<ReaderSession | undefined> {
@@ -254,6 +315,36 @@ export class PluginController {
       return value === undefined ? false : Boolean(value);
     } catch {
       return false;
+    }
+  }
+
+  private readImageMaxWidthPreference(): number {
+    try {
+      const value = (Zotero.Prefs as any).get(
+        `${config.prefsPrefix}.images.maxWidth`,
+        true,
+      );
+      return value === undefined ? DEFAULT_IMAGE_MAX_WIDTH : clampImageMaxWidth(Number(value));
+    } catch {
+      return DEFAULT_IMAGE_MAX_WIDTH;
+    }
+  }
+
+  private setImageMaxWidth(raw: number): void {
+    this.imageMaxWidth = clampImageMaxWidth(raw);
+    this.store.images.setMaxWidth(this.imageMaxWidth);
+    try {
+      (Zotero.Prefs as any).set(
+        `${config.prefsPrefix}.images.maxWidth`,
+        this.imageMaxWidth,
+        true,
+      );
+    } catch (error) {
+      (Zotero as any).logError?.(error);
+    }
+    for (const doc of this.preferenceDocuments) {
+      const control = doc.querySelector<HTMLSelectElement | HTMLInputElement>(IMAGE_MAX_WIDTH_SELECTOR);
+      if (control) control.value = String(this.imageMaxWidth);
     }
   }
 
@@ -508,4 +599,17 @@ function clampPercent(value: number): number {
 function clampCardWidth(value: number): number {
   if (!Number.isFinite(value)) return 300;
   return Math.min(380, Math.max(260, Math.round(value / 10) * 10));
+}
+
+function clampImageMaxWidth(value: number): number {
+  if (!Number.isFinite(value)) return DEFAULT_IMAGE_MAX_WIDTH;
+  if (value <= 0) return 0;
+  return Math.min(3840, Math.max(640, Math.round(value)));
+}
+
+function formatBytes(bytes: number): string {
+  if (!(bytes > 0)) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }

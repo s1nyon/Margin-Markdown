@@ -45,9 +45,14 @@ for (const [packageName, filename] of transitiveLicenseFiles) {
   );
 }
 
-const command = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
+const localBin = path.join(
+  root,
+  "node_modules",
+  ".bin",
+  process.platform === "win32" ? "zotero-plugin.cmd" : "zotero-plugin",
+);
 await import("./prepare-renderer.mjs");
-const result = spawnSync(command, ["exec", "zotero-plugin", "build"], {
+const result = spawnSync(localBin, ["build"], {
   cwd: root,
   stdio: "inherit",
   shell: process.platform === "win32",

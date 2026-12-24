@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { MarginAnnotation } from "../src/core/types";
 import { ReaderSession } from "../src/zotero/reader-session";
+import { mockReaderBackend } from "../tests/fixtures/reader";
 
 interface StressResult {
   annotations: number;
@@ -101,10 +102,7 @@ async function runScenario(count: number): Promise<StressResult> {
   const nativeAnnotations = annotations.map((annotation) => ({
     id: annotation.key,
   })) as Array<{ id: string; _hidden?: boolean }>;
-  const store = {
-    list: () => annotations,
-    saveComment: async () => undefined,
-  };
+  const store = mockReaderBackend(annotations);
   const internalReader: any = {
     initializedPromise: new Promise(() => undefined),
     _state: {

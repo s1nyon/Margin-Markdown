@@ -30,11 +30,6 @@ const required = [
   "content/vendor/licenses/margin-markdown-upstream-LICENSE",
   "content/vendor/licenses/punycode.js-LICENSE-MIT.txt",
   "content/vendor/licenses/uc.micro-LICENSE.txt",
-  "content/vendor/licenses/argparse-LICENSE",
-  "content/vendor/licenses/entities-LICENSE",
-  "content/vendor/licenses/linkify-it-LICENSE",
-  "content/vendor/licenses/mdurl-LICENSE",
-  "content/vendor/licenses/margin-markdown-upstream-LICENSE",
 ];
 const missing = required.filter((entry) => !entries.includes(entry));
 if (missing.length) throw new Error(`XPI is missing: ${missing.join(", ")}`);

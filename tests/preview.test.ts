@@ -33,9 +33,30 @@ describe("academic Markdown", () => {
     ["    $x$", 0],
     ["$one\n\ntwo$", 0],
     ["$unclosed", 0],
+    ["成本 $50，令 $x=1$", 1],
+    ["\\begin{bmatrix}1&2\\\\3&4\\end{bmatrix}", 1],
+    ["\\begin{multline}a+b\\\\=c\\end{multline}", 1],
+    ["$$\\mathbbm{1}_{x>0} \\label{eq:ind}$$", 1],
+    ["$$\na=1\n\nb=2\n$$", 1],
   ])("parses %s", (source, count) => {
     const html = preview(source).html;
     expect(html.match(/class="katex"/g)?.length ?? 0).toBe(count);
+  });
+
+  it("strips \\label cleanly and supports ==highlight== and code syntax highlighting", () => {
+    const mathHtml = preview("$$x = 1 \\label{eq:one}$$").html;
+    expect(mathHtml).toContain("katex");
+    expect(mathHtml).not.toContain("#cc0000");
+
+    const markHtml = preview("这是==核心结论==，非常重要").html;
+    expect(markHtml).toContain("<mark>核心结论</mark>");
+
+    const codeHtml = preview('```python\ndef loss(x):\n  # compute\n  return "<tag>"\n```').html;
+    expect(codeHtml).toContain('class="zmm-tok-kw">def</span>');
+    expect(codeHtml).toContain('class="zmm-tok-fn">loss</span>');
+    expect(codeHtml).toContain('class="zmm-tok-com"># compute</span>');
+    expect(codeHtml).toContain("&lt;tag&gt;");
+    expect(codeHtml).not.toContain("<tag>");
   });
 
   it("keeps CJK punctuation emphasis, native tables and strikethrough", () => {

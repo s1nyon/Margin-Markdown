@@ -13,3 +13,4 @@ pref("extensions.zotero.marginmarkdown.rendering.mathScale", 100);
 pref("extensions.zotero.marginmarkdown.rendering.compactHeadings", true);
 pref("extensions.zotero.marginmarkdown.rendering.breaks", true);
 pref("extensions.zotero.marginmarkdown.rendering.allowRemoteImages", false);
+pref("extensions.zotero.marginmarkdown.images.maxWidth", 1600);

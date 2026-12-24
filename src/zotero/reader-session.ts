@@ -3,6 +3,12 @@ import {
   compactNoteAnchor,
   shouldDisplayAnnotation,
 } from "../core/annotation-model";
+import type {
+  Draft,
+  DraftSnapshot,
+  Preview,
+  ReaderBackend,
+} from "../core/contracts";
 import {
   layoutCollapsibleMargin,
   type PositionedLayoutItem,
@@ -14,15 +20,32 @@ import {
   type PageAnchor,
 } from "../core/types";
 import {
-  renderMarkdown,
+  renderPreview,
   type RenderingPreferences,
 } from "../rendering/renderer";
 import { KATEX_CSS } from "../rendering/katex-styles.generated";
-import { AnnotationStore } from "./annotation-store";
+import {
+  copyPlainText,
+  createIcon,
+  createObjectUrlForDoc,
+  detectDocumentTheme,
+  extractClipboardImages,
+  findImageReferences,
+  formatImageError,
+  handleWritingAssistKeydown,
+  insertBlockFormula,
+  queryElements,
+  removeImageReferenceAt,
+  renderPreviewCodeEnhancements,
+  revokeObjectUrlForDoc,
+  wrapMarkdownSelection,
+} from "./editor-utils";
+import { ImageLightbox } from "./image-lightbox";
 import {
   type PdfPageHandle,
   ZoteroReaderAdapter,
 } from "./reader-adapter";
+import { SplitEditorModal } from "./split-editor-modal";
 import { PDF_STYLES } from "./styles";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -30,7 +53,6 @@ const STYLE_ID = "zmm-pdf-styles";
 const KATEX_STYLE_ID = "zmm-katex-styles";
 const DEFAULT_CARD_WIDTH = 300;
 const CARD_GAP_FROM_PAGE = 18;
-const RIGHT_CARD_INSET = 100;
 const EXTRA_VIEWER_GUTTER = 16;
 const COLLAPSE_SCALE_THRESHOLD = 0.8;
 const LAYOUT_PADDING = 8;
@@ -40,8 +62,11 @@ const EXPANDED_TOP_PADDING = 48;
 const FILTER_UI_SETTLE_MS = 80;
 const HOVER_EXPAND_DELAY_MS = 180;
 const HOVER_COLLAPSE_DELAY_MS = 300;
+const INLINE_EDITOR_MAX_HEIGHT = 340;
 const DEFAULT_RENDERING_PREFERENCES: RenderingPreferences = {
   markdown: true,
+  breaks: true,
+  allowRemoteImages: false,
   latex: true,
   cardWidth: DEFAULT_CARD_WIDTH,
   previewFontSize: 100,
@@ -54,11 +79,29 @@ type MarginSide = PageAnchor["side"];
 interface CardRuntime {
   annotation: MarginAnnotation;
   anchor: PageAnchor;
+  draft: Draft;
+  unsubscribe: () => void;
+  draftState: DraftSnapshot;
+  displayedRevision: number;
+  initializing: boolean;
+  mounted: boolean;
   card: HTMLElement;
-  preview: HTMLDivElement;
-  editor: HTMLTextAreaElement;
-  state: HTMLElement;
+  actions: HTMLElement;
+  editActionBtn: HTMLButtonElement;
+  splitActionBtn: HTMLButtonElement;
+  copyActionBtn: HTMLButtonElement;
   expandButton: HTMLButtonElement;
+  inlineToolbar: HTMLElement;
+  inlinePreviewToggle: HTMLButtonElement;
+  inlinePreviewMode: boolean;
+  banners: HTMLElement;
+  preview: HTMLDivElement;
+  editorWrap: HTMLElement;
+  editor: HTMLTextAreaElement;
+  thumbStrip: HTMLElement;
+  fileInput: HTMLInputElement;
+  footer: HTMLElement;
+  state: HTMLElement;
   previewExpanded: boolean;
   pointerInside: boolean;
   hoverExpanded: boolean;
@@ -68,13 +111,20 @@ interface CardRuntime {
   pointerSelecting: boolean;
   truncated: boolean;
   previewMeasurementDirty: boolean;
-  originalValue: string;
-  currentValue: string;
-  dirty: boolean;
-  saving: boolean;
+  composing: boolean;
+  suppressBlurClose: boolean;
+  staleEditNotice: boolean;
+  pendingInsertKey?: string;
+  imageNotice?: { text: string; error?: boolean };
+  imageOpSeq: number;
+  renderGeneration: number;
+  thumbGeneration: number;
+  objectURLs: string[];
+  thumbObjectURLs: string[];
+  lastRenderedText?: string;
+  lastRenderedStatus?: DraftSnapshot["status"];
   measuredHeight?: number;
   heightMode?: string;
-  timer?: ReturnType<typeof setTimeout>;
   statusTimer?: ReturnType<typeof setTimeout>;
   expandTimer?: ReturnType<typeof setTimeout>;
   collapseTimer?: ReturnType<typeof setTimeout>;
@@ -100,10 +150,13 @@ interface MarginColumnRuntime {
 
 export class ReaderSession {
   private readonly adapter: ZoteroReaderAdapter;
+  private readonly lightbox = new ImageLightbox();
+  private readonly splitModal = new SplitEditorModal();
   private readonly forcedKeys = new Set<string>();
   private readonly mountedPages = new Map<number, MountedPage>();
   private readonly expandedMargins = new Set<string>();
   private readonly pinnedPreviewKeys = new Set<string>();
+  private readonly pendingImageRelayoutPages = new Set<number>();
   private visibleTypes = new Set<MarginAnnotationType>(MARGIN_ANNOTATION_TYPES);
   private annotations: MarginAnnotation[] = [];
   private nativeVisibleIDs?: ReadonlySet<string>;
@@ -121,12 +174,16 @@ export class ReaderSession {
   private pendingRefresh = false;
   private cancelRenderFrame?: () => void;
   private cancelVisibilityFrame?: () => void;
+  private cancelImageRelayoutFrame?: () => void;
   private visibilityTimer?: ReturnType<typeof setTimeout>;
   private pendingVisibilityPages: MountedPage[] = [];
   private renderFramesRemaining = 0;
   private centerFramesRemaining = 0;
   private overlayRoot?: HTMLElement;
   private interactionDocument?: Document;
+  private themeObserver?: MutationObserver;
+  private themeMediaQuery?: MediaQueryList;
+  private readonly onThemeChange = () => this.syncDocumentTheme();
   private readonly onDocumentPointerUp = () => this.finishPointerSelection();
   private readonly onDocumentSelectionChange = () => this.updateSelectionStates();
   private readonly onFontsLoaded = () => {
@@ -136,7 +193,7 @@ export class ReaderSession {
 
   constructor(
     readonly reader: any,
-    private readonly store: AnnotationStore,
+    private readonly store: ReaderBackend,
     private readonly onStateChange: () => void,
   ) {
     this.adapter = new ZoteroReaderAdapter(reader);
@@ -194,26 +251,42 @@ export class ReaderSession {
   }
 
   setRenderingPreferences(preferences: RenderingPreferences): void {
+    const normalized: RenderingPreferences = {
+      ...DEFAULT_RENDERING_PREFERENCES,
+      ...preferences,
+      breaks: preferences.breaks !== false,
+      allowRemoteImages: preferences.allowRemoteImages === true,
+    };
+    const prev = this.renderingPreferences;
     if (
-      this.renderingPreferences.markdown === preferences.markdown
-      && this.renderingPreferences.latex === preferences.latex
-      && this.renderingPreferences.cardWidth === preferences.cardWidth
-      && this.renderingPreferences.previewFontSize === preferences.previewFontSize
-      && this.renderingPreferences.mathScale === preferences.mathScale
-      && this.renderingPreferences.compactHeadings === preferences.compactHeadings
+      prev.markdown === normalized.markdown
+      && prev.latex === normalized.latex
+      && prev.breaks === normalized.breaks
+      && prev.allowRemoteImages === normalized.allowRemoteImages
+      && prev.cardWidth === normalized.cardWidth
+      && prev.previewFontSize === normalized.previewFontSize
+      && prev.mathScale === normalized.mathScale
+      && prev.compactHeadings === normalized.compactHeadings
     ) return;
 
-    const markdownChanged = this.renderingPreferences.markdown !== preferences.markdown;
-    const latexChanged = this.renderingPreferences.latex !== preferences.latex;
-    this.renderingPreferences = { ...preferences };
+    const contentRenderChanged =
+      prev.markdown !== normalized.markdown
+      || prev.latex !== normalized.latex
+      || prev.breaks !== normalized.breaks
+      || prev.allowRemoteImages !== normalized.allowRemoteImages;
+
+    this.renderingPreferences = normalized;
     this.applyCardGeometry();
+    this.splitModal.updatePreferences(normalized);
+
     for (const runtime of this.cardRuntimes()) {
-      if (markdownChanged || latexChanged) this.updatePreview(runtime);
-      else {
+      if (contentRenderChanged) {
+        this.updatePreview(runtime);
+      } else {
         runtime.previewMeasurementDirty = true;
         runtime.card.classList.toggle(
           "zmm-compact-headings",
-          preferences.compactHeadings,
+          normalized.compactHeadings,
         );
         this.applyRenderingPreferences(runtime);
         this.measurePreviewOverflow(runtime);
@@ -264,11 +337,16 @@ export class ReaderSession {
     this.cancelRenderFrame = undefined;
     this.cancelVisibilityFrame?.();
     this.cancelVisibilityFrame = undefined;
+    this.cancelImageRelayoutFrame?.();
+    this.cancelImageRelayoutFrame = undefined;
+    this.pendingImageRelayoutPages.clear();
     if (this.visibilityTimer) clearTimeout(this.visibilityTimer);
     this.visibilityTimer = undefined;
     this.pendingVisibilityPages = [];
     this.renderFramesRemaining = 0;
     this.centerFramesRemaining = 0;
+    this.splitModal.destroy();
+    this.lightbox.destroy();
     this.removeUi();
     this.adapter.destroy();
   }
@@ -291,6 +369,26 @@ export class ReaderSession {
       }
       this.renderFramesRemaining = Math.max(0, this.renderFramesRemaining - 1);
       if (this.renderFramesRemaining) this.scheduleRender(0);
+    });
+  }
+
+  private scheduleImageRelayout(pageIndex: number): void {
+    if (this.destroyed || !this.enabled || !this.adapterReady) return;
+    this.pendingImageRelayoutPages.add(pageIndex);
+    if (this.cancelImageRelayoutFrame) return;
+    this.cancelImageRelayoutFrame = this.adapter.scheduleAnimationFrame(() => {
+      this.cancelImageRelayoutFrame = undefined;
+      const pages = [...this.pendingImageRelayoutPages];
+      this.pendingImageRelayoutPages.clear();
+      for (const index of pages) {
+        const mounted = this.mountedPages.get(index);
+        if (!mounted) continue;
+        for (const runtime of mounted.runtimes) {
+          runtime.previewMeasurementDirty = true;
+          runtime.measuredHeight = undefined;
+        }
+        this.layoutPage(mounted);
+      }
     });
   }
 
@@ -467,7 +565,6 @@ export class ReaderSession {
     for (const runtime of mounted.runtimes) {
       const entry = byKey.get(runtime.annotation.key)!;
       const annotationChanged = runtime.annotation !== entry.annotation;
-      const wasReadOnly = runtime.annotation.readOnly;
       const previousSide = runtime.anchor.side;
       runtime.annotation = entry.annotation;
       runtime.anchor = entry.anchor;
@@ -479,39 +576,24 @@ export class ReaderSession {
 
       if (annotationChanged) {
         runtime.card.style.setProperty("--zmm-color", entry.annotation.color);
-        runtime.editor.readOnly = entry.annotation.readOnly;
         runtime.editor.placeholder =
           entry.annotation.type === "note"
             ? "点击输入独立评论…"
             : "点击输入划线解释…";
-        runtime.editor.setAttribute(
-          "aria-readonly",
-          String(entry.annotation.readOnly),
-        );
         const annotationLabel = typeLabel(entry.annotation.type);
         const pageLabel = entry.annotation.pageLabel || handle.pageIndex + 1;
+        const readOnly = runtime.draftState.status === "readonly" || entry.annotation.readOnly;
         runtime.preview.setAttribute(
           "aria-label",
-          `${entry.annotation.readOnly ? "查看" : "编辑"}${annotationLabel}，第 ${pageLabel} 页`,
+          `${readOnly ? "查看" : "编辑"}${annotationLabel}，第 ${pageLabel} 页`,
         );
         runtime.editor.setAttribute(
           "aria-label",
           `${annotationLabel}，第 ${pageLabel} 页`,
         );
       }
-
-      if (!runtime.dirty && runtime.currentValue !== entry.annotation.comment) {
-        runtime.currentValue = entry.annotation.comment;
-        runtime.editor.value = entry.annotation.comment;
-        runtime.originalValue = entry.annotation.comment;
-        this.updatePreview(runtime);
-        this.resizeEditor(runtime.editor);
-        runtime.measuredHeight = undefined;
-      }
-      if (wasReadOnly !== entry.annotation.readOnly) {
-        runtime.state.textContent = entry.annotation.readOnly ? "只读" : "";
-        runtime.measuredHeight = undefined;
-      }
+      // Never overwrite current draft text with entry.annotation.comment here.
+      // DraftManager is the single source of truth via runtime.draft.subscribe.
     }
     this.layoutPage(mounted);
     return true;
@@ -564,51 +646,166 @@ export class ReaderSession {
     anchor: PageAnchor,
     pageIndex: number,
   ): CardRuntime {
+    const draft = this.store.drafts.open(annotation);
+    const initialSnap = draft.snapshot();
+
     const card = doc.createElement("article");
+    const accent = doc.createElement("span");
+    const actions = doc.createElement("div");
+    const editActionBtn = doc.createElement("button");
+    const splitActionBtn = doc.createElement("button");
+    const expandButton = doc.createElement("button");
+    const copyActionBtn = doc.createElement("button");
+    const inlineToolbar = doc.createElement("div");
+    const banners = doc.createElement("div");
     const preview = doc.createElement("div");
+    const editorWrap = doc.createElement("div");
     const editor = doc.createElement("textarea");
+    const thumbStrip = doc.createElement("div");
+    const fileInput = doc.createElement("input");
     const footer = doc.createElement("footer");
     const state = doc.createElement("span");
-    const expandButton = doc.createElement("button");
 
     card.className = `zmm-card zmm-card-${anchor.side}`;
     card.dataset.annotationKey = annotation.key;
     card.style.setProperty("--zmm-color", annotation.color);
+
+    accent.className = "zmm-card-accent";
+    accent.setAttribute("aria-hidden", "true");
+
+    // Hover floating action pill
+    actions.className = "zmm-card-actions";
+    actions.setAttribute("role", "toolbar");
+    actions.setAttribute("aria-label", "批注操作");
+
+    editActionBtn.type = "button";
+    editActionBtn.className = "zmm-action-btn";
+    editActionBtn.title = "编辑批注";
+    editActionBtn.setAttribute("aria-label", "编辑批注");
+    editActionBtn.append(createIcon(doc, "edit", 13));
+    editActionBtn.hidden = initialSnap.status === "readonly";
+
+    splitActionBtn.type = "button";
+    splitActionBtn.className = "zmm-action-btn zmm-split-trigger";
+    splitActionBtn.title = "放大分栏编辑";
+    splitActionBtn.setAttribute("aria-label", "放大分栏编辑");
+    splitActionBtn.append(createIcon(doc, "expand", 13));
+
+    expandButton.type = "button";
+    expandButton.className = "zmm-action-btn zmm-preview-expand";
+    expandButton.title = "固定展开";
+    expandButton.setAttribute("aria-label", "固定展开");
+    expandButton.append(createIcon(doc, "pin", 13));
+    expandButton.hidden = true;
+
+    copyActionBtn.type = "button";
+    copyActionBtn.className = "zmm-action-btn";
+    copyActionBtn.title = "复制 Markdown";
+    copyActionBtn.setAttribute("aria-label", "复制 Markdown");
+    copyActionBtn.append(createIcon(doc, "copy", 13));
+
+    actions.append(editActionBtn, splitActionBtn, expandButton, copyActionBtn);
+
+    // Inline editing toolbar
+    inlineToolbar.className = "zmm-inline-toolbar zmm-editor-hidden";
+    const formatLeft = doc.createElement("div");
+    formatLeft.className = "zmm-inline-toolbar-group";
+    const formatRight = doc.createElement("div");
+    formatRight.className = "zmm-inline-toolbar-group";
+
+    const makeInlineTool = (
+      icon: Parameters<typeof createIcon>[1],
+      title: string,
+      onClick: () => void,
+      extraClass = "",
+    ): HTMLButtonElement => {
+      const btn = doc.createElement("button");
+      btn.type = "button";
+      btn.className = `zmm-tool-btn ${extraClass}`.trim();
+      btn.title = title;
+      btn.setAttribute("aria-label", title);
+      btn.append(createIcon(doc, icon, 13));
+      btn.addEventListener("mousedown", (event) => event.preventDefault());
+      btn.addEventListener("pointerdown", (event) => event.stopPropagation());
+      btn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        onClick();
+      });
+      return btn;
+    };
+
+    const inlinePreviewToggle = makeInlineTool("eye", "预览切换", () => {
+      this.toggleInlinePreview(runtime);
+    }, "zmm-inline-preview-toggle");
+
     const annotationLabel = typeLabel(annotation.type);
-    preview.className = "zmm-card-preview";
+    const pageLabel = annotation.pageLabel || pageIndex + 1;
+
+    banners.className = "zmm-card-banners";
+    banners.hidden = true;
+
+    preview.className = "zmm-card-preview zmm-prose";
     preview.setAttribute("role", "group");
     preview.tabIndex = 0;
     preview.setAttribute(
       "aria-label",
-      `${annotation.readOnly ? "查看" : "编辑"}${annotationLabel}，第 ${annotation.pageLabel || pageIndex + 1} 页`,
+      `${initialSnap.status === "readonly" ? "查看" : "编辑"}${annotationLabel}，第 ${pageLabel} 页`,
     );
+
+    editorWrap.className = "zmm-editor-wrap zmm-editor-hidden";
     editor.className = "zmm-card-editor zmm-editor-hidden";
-    editor.readOnly = annotation.readOnly;
+    editor.readOnly = initialSnap.status === "readonly";
     editor.placeholder = annotation.type === "note" ? "点击输入独立评论…" : "点击输入划线解释…";
     editor.spellcheck = false;
     editor.dir = "auto";
     editor.setAttribute("aria-multiline", "true");
-    editor.setAttribute("aria-readonly", String(annotation.readOnly));
-    editor.setAttribute("aria-label", `${annotationLabel}，第 ${annotation.pageLabel || pageIndex + 1} 页`);
-    editor.value = annotation.comment;
+    editor.setAttribute("aria-readonly", String(initialSnap.status === "readonly"));
+    editor.setAttribute("aria-label", `${annotationLabel}，第 ${pageLabel} 页`);
+    editor.value = initialSnap.text;
+
+    thumbStrip.className = "zmm-thumb-strip";
+    thumbStrip.hidden = true;
+
+    fileInput.type = "file";
+    fileInput.accept = "image/png,image/jpeg,image/webp,image/gif,image/bmp";
+    fileInput.hidden = true;
+
+    editorWrap.append(editor, thumbStrip, fileInput);
+
     footer.className = "zmm-card-footer";
     state.className = "zmm-save-state";
-    state.textContent = annotation.readOnly ? "只读" : "";
-    expandButton.type = "button";
-    expandButton.className = "zmm-preview-expand";
-    expandButton.hidden = true;
+    state.textContent = initialSnap.status === "readonly" ? "只读" : "";
+    footer.append(state);
 
-    footer.append(state, expandButton);
-    card.append(preview, editor, footer);
+    card.append(accent, actions, inlineToolbar, banners, preview, editorWrap, footer);
 
     const runtime: CardRuntime = {
       annotation,
       anchor,
+      draft,
+      unsubscribe: () => undefined,
+      draftState: initialSnap,
+      displayedRevision: initialSnap.revision,
+      initializing: true,
+      mounted: true,
       card,
-      preview,
-      editor,
-      state,
+      actions,
+      editActionBtn,
+      splitActionBtn,
+      copyActionBtn,
       expandButton,
+      inlineToolbar,
+      inlinePreviewToggle,
+      inlinePreviewMode: false,
+      banners,
+      preview,
+      editorWrap,
+      editor,
+      thumbStrip,
+      fileInput,
+      footer,
+      state,
       previewExpanded: false,
       pointerInside: false,
       hoverExpanded: false,
@@ -618,14 +815,42 @@ export class ReaderSession {
       pointerSelecting: false,
       truncated: false,
       previewMeasurementDirty: true,
-      originalValue: annotation.comment,
-      currentValue: annotation.comment,
-      dirty: false,
-      saving: false,
+      composing: false,
+      suppressBlurClose: false,
+      staleEditNotice: false,
+      imageOpSeq: 0,
+      renderGeneration: 0,
+      thumbGeneration: 0,
+      objectURLs: [],
+      thumbObjectURLs: [],
     };
-    this.updatePreview(runtime);
+
+    // Populate inline toolbar actions (now runtime is initialized)
+    formatLeft.append(
+      makeInlineTool("bold", "加粗 (Ctrl/Cmd+B)", () => this.applyInlineFormat(runtime, "**")),
+      makeInlineTool("italic", "斜体 (Ctrl/Cmd+I)", () => this.applyInlineFormat(runtime, "*")),
+      makeInlineTool("code", "行内代码", () => this.applyInlineFormat(runtime, "`")),
+      makeInlineTool("mathInline", "行内公式 $…$", () => this.applyInlineFormat(runtime, "$")),
+      makeInlineTool("mathBlock", "块级公式 $$…$$", () => this.applyInlineBlockMath(runtime)),
+      makeInlineTool("image", "插入图片 (PNG / JPEG)", () => this.triggerFilePicker(runtime)),
+    );
+    formatRight.append(
+      inlinePreviewToggle,
+      makeInlineTool("expand", "放大分栏编辑", () => this.openSplitEditor(runtime)),
+      makeInlineTool("check", "保存并完成 (Ctrl/Cmd+Enter)", () => {
+        void this.finishInlineEdit(runtime, pageIndex);
+      }, "zmm-tool-btn-primary"),
+    );
+    inlineToolbar.append(formatLeft, formatRight);
+
+    // Subscribe to unified draft (fires immediately with initial state)
+    runtime.unsubscribe = draft.subscribe((nextState) => {
+      this.onDraftState(runtime, nextState, pageIndex);
+    });
+    runtime.initializing = false;
     card.classList.toggle("zmm-hovered", this.hoveredKey === annotation.key);
 
+    // Card-level interactions
     card.addEventListener("pointerenter", () => {
       this.setHovered(runtime.annotation.key);
       this.enterPreview(runtime);
@@ -639,28 +864,26 @@ export class ReaderSession {
       setTimeout(() => this.refreshFocusState(runtime), 0);
     });
     card.addEventListener("pointerdown", (event) => {
-      if ((event.target as Element).closest("a, button, textarea, .zmm-card-preview")) return;
+      if ((event.target as Element).closest(
+        "a, button, input, textarea, .zmm-card-preview, .zmm-card-actions, .zmm-inline-toolbar, .zmm-card-banners, .zmm-thumb-strip",
+      )) return;
       this.setActive(runtime.annotation.key);
       this.adapter.selectAnnotation(runtime.annotation.key);
     });
-    preview.addEventListener("click", (event) => {
-      const link = (event.target as Element).closest<HTMLAnchorElement>("a[href]");
-      if (link && preview.contains(link)) {
-        event.preventDefault();
-        event.stopPropagation();
-        this.openExternalLink(link.href);
-        return;
-      }
-      if (!runtime.annotation.readOnly) this.openEditor(runtime);
-    });
-    preview.addEventListener("pointerdown", () => {
-      runtime.pointerSelecting = true;
-      this.changePreviewState(runtime);
-    });
-    preview.addEventListener("keydown", (event) => {
-      if (event.target !== preview || !["Enter", " "].includes(event.key)) return;
+
+    // Action pill handlers
+    for (const btn of [editActionBtn, splitActionBtn, expandButton, copyActionBtn]) {
+      btn.addEventListener("pointerdown", (event) => event.stopPropagation());
+    }
+    editActionBtn.addEventListener("click", (event) => {
       event.preventDefault();
-      if (!runtime.annotation.readOnly) this.openEditor(runtime);
+      event.stopPropagation();
+      if (runtime.draftState.status !== "readonly") this.openEditor(runtime);
+    });
+    splitActionBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      this.openSplitEditor(runtime);
     });
     expandButton.addEventListener("click", (event) => {
       event.preventDefault();
@@ -670,41 +893,138 @@ export class ReaderSession {
       else this.pinnedPreviewKeys.delete(runtime.annotation.key);
       this.changePreviewState(runtime);
     });
+    copyActionBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void copyPlainText(runtime.draftState.text, doc).then((ok) => {
+        if (!ok || !copyActionBtn.isConnected) return;
+        copyActionBtn.replaceChildren(createIcon(doc, "check", 13));
+        copyActionBtn.classList.add("zmm-copied");
+        setTimeout(() => {
+          if (!copyActionBtn.isConnected) return;
+          copyActionBtn.replaceChildren(createIcon(doc, "copy", 13));
+          copyActionBtn.classList.remove("zmm-copied");
+        }, 1400);
+      });
+    });
+
+    // Preview interactions (do not accidentally enter edit mode on interactive targets or text selection)
+    preview.addEventListener("click", (event) => {
+      const target = event.target as Element;
+      const link = target.closest<HTMLAnchorElement>("a[href]");
+      if (link && preview.contains(link)) {
+        event.preventDefault();
+        event.stopPropagation();
+        this.openExternalLink(link.href);
+        return;
+      }
+      if (target.closest(
+        "button, input, label, pre, img, .zmm-code-block, .zmm-image-figure, .zmm-task-checkbox, .zmm-image-retry",
+      )) {
+        return;
+      }
+      if (this.hasSelectionWithin(runtime)) return;
+      if (runtime.inlinePreviewMode) {
+        this.toggleInlinePreview(runtime);
+        return;
+      }
+      if (runtime.draftState.status !== "readonly") this.openEditor(runtime);
+    });
+    preview.addEventListener("pointerdown", (event) => {
+      if ((event.target as Element).closest("a, button, input, img, .zmm-code-copy")) return;
+      runtime.pointerSelecting = true;
+      this.changePreviewState(runtime);
+    });
+    preview.addEventListener("keydown", (event) => {
+      if (event.target !== preview || !["Enter", " "].includes(event.key)) return;
+      event.preventDefault();
+      if (runtime.draftState.status !== "readonly") this.openEditor(runtime);
+    });
+
+    // File input handler
+    fileInput.addEventListener("change", () => {
+      runtime.suppressBlurClose = false;
+      const file = fileInput.files?.[0];
+      fileInput.value = "";
+      if (file) void this.handleCardImageImport(runtime, file);
+      if (runtime.card.classList.contains("zmm-editing")) {
+        runtime.editor.focus();
+      }
+    });
+
+    // Editor events
     editor.addEventListener("focus", () => {
       this.setActive(runtime.annotation.key);
     });
-    // Keep text editing inside the card. Letting these events bubble to the
-    // card would call selectAnnotation(), which navigates the PDF on every
-    // drag start and collapses a mouse selection back to a single caret.
-    // Do not preventDefault(): native selection and the clipboard context
-    // menu still need their normal browser behaviour.
     for (const eventName of [
       "pointerdown",
       "mousedown",
       "click",
       "dblclick",
       "contextmenu",
+      "copy",
+      "cut",
     ]) {
       editor.addEventListener(eventName, (event) => event.stopPropagation());
     }
-    editor.addEventListener("copy", (event) => event.stopPropagation());
-    editor.addEventListener("cut", (event) => event.stopPropagation());
-    editor.addEventListener("paste", (event) => event.stopPropagation());
+    editor.addEventListener("compositionstart", () => {
+      runtime.composing = true;
+    });
+    editor.addEventListener("compositionend", () => {
+      runtime.composing = false;
+      this.pushInlineInput(runtime, pageIndex);
+    });
+    editor.addEventListener("paste", (event) => {
+      event.stopPropagation();
+      if (runtime.draftState.status === "readonly") return;
+      const images = extractClipboardImages(event.clipboardData);
+      if (images.length > 0) {
+        event.preventDefault();
+        void this.handleCardImageImports(runtime, images);
+      }
+    });
+
+    // Drag & drop images onto card / editor
+    card.addEventListener("dragover", (event) => {
+      if (runtime.draftState.status === "readonly") return;
+      if (event.dataTransfer?.types?.includes("Files")) {
+        event.preventDefault();
+        event.stopPropagation();
+        card.classList.add("zmm-drop-active");
+      }
+    });
+    card.addEventListener("dragleave", (event) => {
+      if (event.relatedTarget && card.contains(event.relatedTarget as Node)) return;
+      card.classList.remove("zmm-drop-active");
+    });
+    card.addEventListener("drop", (event) => {
+      card.classList.remove("zmm-drop-active");
+      if (runtime.draftState.status === "readonly") return;
+      const images = extractClipboardImages(event.dataTransfer);
+      if (images.length > 0) {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!runtime.card.classList.contains("zmm-editing")) {
+          this.openEditor(runtime);
+        }
+        void this.handleCardImageImports(runtime, images);
+      }
+    });
+
     editor.addEventListener("input", () => {
-      if (runtime.annotation.readOnly) return;
-      runtime.currentValue = editor.value;
-      runtime.dirty = runtime.currentValue !== runtime.originalValue;
-      if (runtime.statusTimer) clearTimeout(runtime.statusTimer);
-      runtime.statusTimer = undefined;
-      runtime.state.dataset.error = "false";
-      runtime.state.textContent = runtime.dirty ? "未保存" : "";
+      if (runtime.draftState.status === "readonly") return;
       this.resizeEditor(editor);
       runtime.measuredHeight = undefined;
-      const mounted = this.mountedPages.get(pageIndex);
-      if (mounted) this.layoutPage(mounted);
-      this.queueSave(runtime);
+      if (runtime.composing) {
+        const mounted = this.mountedPages.get(pageIndex);
+        if (mounted) this.layoutPage(mounted);
+        return;
+      }
+      this.pushInlineInput(runtime, pageIndex);
     });
+
     editor.addEventListener("keydown", (event) => {
+      if (event.isComposing || runtime.composing) return;
       const modifier = (event.ctrlKey || event.metaKey) && !event.shiftKey && !event.altKey;
       const key = event.key.toLowerCase();
       const formatMarker = key === "b"
@@ -712,37 +1032,504 @@ export class ReaderSession {
         : key === "i"
           ? "*"
           : undefined;
-      if (modifier && key === "a") {
+      if (modifier && ["a", "c", "x", "v", "z", "y"].includes(key)) {
         event.stopPropagation();
-      } else if (modifier && key === "c") {
-        event.stopPropagation();
-      } else if (modifier && ["x", "v", "z", "y"].includes(key)) {
-        event.stopPropagation();
-        // Keep native paste/undo/redo, but do not let the PDF reader treat
-        // the shortcut as a document command.
       } else if (modifier && formatMarker) {
         event.preventDefault();
         event.stopPropagation();
-        wrapMarkdownSelection(editor, formatMarker);
-        editor.dispatchEvent(new Event("input", { bubbles: true }));
+        this.applyInlineFormat(runtime, formatMarker);
       } else if (event.key === "Escape") {
         event.preventDefault();
-        this.cancelEdit(runtime);
+        event.stopPropagation();
+        this.cancelInlineEdit(runtime, pageIndex);
       } else if (event.key === "Enter" && (event.ctrlKey || event.metaKey)) {
         event.preventDefault();
-        void this.persist(runtime).then((saved) => {
-          if (saved) editor.blur();
-        });
+        event.stopPropagation();
+        void this.finishInlineEdit(runtime, pageIndex);
+      } else if (handleWritingAssistKeydown(editor, event)) {
+        this.resizeEditor(editor);
+        this.pushInlineInput(runtime, pageIndex);
       }
     });
-    editor.addEventListener("blur", () => {
-      void this.persist(runtime).finally(() => {
-        this.closeEditor(runtime, pageIndex);
-        this.refreshFocusState(runtime);
-        this.flushPendingRefresh();
-      });
+
+    editor.addEventListener("blur", (event) => {
+      if (runtime.suppressBlurClose || runtime.inlinePreviewMode) return;
+      const related = event.relatedTarget as Node | null;
+      if (related && runtime.card.contains(related)) return;
+      if (this.splitModal.isOpenFor(runtime.annotation.key)) return;
+      if (runtime.draftState.status === "dirty") {
+        void runtime.draft.flush();
+      }
+      this.closeEditor(runtime, pageIndex);
+      this.refreshFocusState(runtime);
+      this.flushPendingRefresh();
     });
+
     return runtime;
+  }
+
+  private onDraftState(
+    runtime: CardRuntime,
+    state: DraftSnapshot,
+    pageIndex: number,
+  ): void {
+    const prevStatus = runtime.lastRenderedStatus;
+    const prevText = runtime.lastRenderedText;
+    runtime.draftState = state;
+    runtime.lastRenderedStatus = state.status;
+
+    const readOnly = state.status === "readonly";
+    runtime.editor.readOnly = readOnly;
+    runtime.editor.setAttribute("aria-readonly", String(readOnly));
+    runtime.editActionBtn.hidden = readOnly;
+
+    if (!runtime.composing) {
+      if (runtime.editor.value !== state.text && !runtime.staleEditNotice) {
+        runtime.editor.value = state.text;
+        this.resizeEditor(runtime.editor);
+      }
+      if (runtime.editor.value === state.text) {
+        runtime.displayedRevision = state.revision;
+        runtime.staleEditNotice = false;
+      }
+    }
+
+    if (state.status === "clean" && state.text.trim()) {
+      this.forcedKeys.delete(runtime.annotation.key);
+    }
+
+    // Update status badge
+    if (runtime.statusTimer) clearTimeout(runtime.statusTimer);
+    runtime.statusTimer = undefined;
+    runtime.state.dataset.error = state.status === "error" || state.status === "conflict" ? "true" : "false";
+    runtime.state.dataset.status = state.status;
+
+    switch (state.status) {
+      case "clean":
+        if (prevStatus === "saving") {
+          runtime.state.textContent = "已保存";
+          runtime.statusTimer = setTimeout(() => {
+            runtime.statusTimer = undefined;
+            if (runtime.mounted && runtime.draftState.status === "clean") {
+              runtime.state.textContent = "";
+              runtime.measuredHeight = undefined;
+              this.relayoutRuntime(runtime);
+            }
+          }, 1200);
+        } else if (runtime.state.textContent !== "已取消") {
+          runtime.state.textContent = "";
+        }
+        break;
+      case "dirty":
+        runtime.state.textContent = "未保存";
+        break;
+      case "saving":
+        runtime.state.textContent = "正在保存…";
+        break;
+      case "error":
+        runtime.state.textContent = state.message || "保存失败";
+        break;
+      case "conflict":
+        runtime.state.textContent = "存在外部修改冲突";
+        break;
+      case "readonly":
+        runtime.state.textContent = "只读";
+        break;
+    }
+
+    this.renderCardBanners(runtime);
+
+    const textChanged = prevText !== state.text;
+    const readOnlyChanged = (prevStatus === "readonly") !== readOnly;
+    if (textChanged || readOnlyChanged) {
+      runtime.lastRenderedText = state.text;
+      this.updatePreview(runtime);
+      if (runtime.card.classList.contains("zmm-editing")) {
+        this.refreshCardThumbnails(runtime, state.text);
+      }
+    }
+
+    if (runtime.initializing) return;
+
+    runtime.measuredHeight = undefined;
+    const mounted = this.mountedPages.get(pageIndex);
+    if (mounted) this.layoutPage(mounted);
+
+    if (prevStatus === "saving" && state.status !== "saving") {
+      this.flushPendingRefresh();
+    }
+  }
+
+  private renderCardBanners(runtime: CardRuntime): void {
+    const doc = runtime.card.ownerDocument;
+    const state = runtime.draftState;
+    runtime.banners.replaceChildren();
+
+    if (runtime.staleEditNotice) {
+      const bar = doc.createElement("div");
+      bar.className = "zmm-banner zmm-banner-warn";
+      const msg = doc.createElement("span");
+      msg.textContent = "内容已变更，已保留输入";
+      const retry = doc.createElement("button");
+      retry.type = "button";
+      retry.className = "zmm-banner-btn zmm-banner-btn-primary";
+      retry.textContent = "重试";
+      retry.addEventListener("mousedown", (event) => event.preventDefault());
+      retry.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const latest = runtime.draft.snapshot();
+        runtime.displayedRevision = latest.revision;
+        runtime.staleEditNotice = false;
+        this.pushInlineInput(runtime, runtime.annotation.position.pageIndex);
+      });
+      bar.append(msg, retry);
+      runtime.banners.append(bar);
+    }
+
+    if (state.status === "conflict") {
+      const box = doc.createElement("div");
+      box.className = "zmm-conflict-banner";
+
+      const head = doc.createElement("div");
+      head.className = "zmm-conflict-head";
+      head.append(createIcon(doc, "warning", 13));
+      const title = doc.createElement("strong");
+      title.textContent = state.message || "批注已在其他位置修改";
+      head.append(title);
+
+      const details = doc.createElement("div");
+      details.className = "zmm-conflict-compact";
+      for (const [label, content] of [
+        ["原版本", state.saved],
+        ["本地", state.text],
+        ["外部", state.external ?? ""],
+      ] as const) {
+        const row = doc.createElement("div");
+        row.className = "zmm-conflict-row";
+        const tag = doc.createElement("span");
+        tag.className = "zmm-conflict-label";
+        tag.textContent = label;
+        const snippet = doc.createElement("span");
+        snippet.className = "zmm-conflict-text";
+        snippet.textContent = content || "（空）";
+        row.append(tag, snippet);
+        details.append(row);
+      }
+
+      const btns = doc.createElement("div");
+      btns.className = "zmm-conflict-actions";
+      const keepLocal = doc.createElement("button");
+      keepLocal.type = "button";
+      keepLocal.className = "zmm-banner-btn zmm-banner-btn-primary";
+      keepLocal.textContent = "保留本地";
+      keepLocal.addEventListener("mousedown", (event) => event.preventDefault());
+      keepLocal.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        runtime.draft.resolveConflict("local");
+      });
+
+      const useExternal = doc.createElement("button");
+      useExternal.type = "button";
+      useExternal.className = "zmm-banner-btn";
+      useExternal.textContent = "采用外部";
+      useExternal.addEventListener("mousedown", (event) => event.preventDefault());
+      useExternal.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        runtime.draft.resolveConflict("external");
+      });
+
+      btns.append(keepLocal, useExternal);
+      box.append(head, details, btns);
+      runtime.banners.append(box);
+    } else if (state.status === "error") {
+      const bar = doc.createElement("div");
+      bar.className = "zmm-banner zmm-banner-error";
+      const msg = doc.createElement("span");
+      msg.textContent = state.message || "保存失败";
+      const actionsWrap = doc.createElement("span");
+      actionsWrap.className = "zmm-banner-actions";
+      const retry = doc.createElement("button");
+      retry.type = "button";
+      retry.className = "zmm-banner-btn zmm-banner-btn-primary";
+      retry.textContent = "重试";
+      retry.addEventListener("mousedown", (event) => event.preventDefault());
+      retry.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void runtime.draft.flush();
+      });
+      const copyBtn = doc.createElement("button");
+      copyBtn.type = "button";
+      copyBtn.className = "zmm-banner-btn";
+      copyBtn.textContent = "复制";
+      copyBtn.addEventListener("mousedown", (event) => event.preventDefault());
+      copyBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void copyPlainText(state.text, doc);
+      });
+      actionsWrap.append(retry, copyBtn);
+      bar.append(msg, actionsWrap);
+      runtime.banners.append(bar);
+    }
+
+    if (runtime.pendingInsertKey) {
+      const key = runtime.pendingInsertKey;
+      const bar = doc.createElement("div");
+      bar.className = "zmm-banner zmm-banner-info";
+      const msg = doc.createElement("span");
+      msg.textContent = "图片已导入，文本已变动";
+      const insertBtn = doc.createElement("button");
+      insertBtn.type = "button";
+      insertBtn.className = "zmm-banner-btn zmm-banner-btn-primary";
+      insertBtn.textContent = "插入到当前光标";
+      insertBtn.addEventListener("mousedown", (event) => event.preventDefault());
+      insertBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const snap = runtime.draft.snapshot();
+        const from = runtime.editor.selectionStart ?? snap.text.length;
+        const to = runtime.editor.selectionEnd ?? from;
+        if (runtime.draft.insertImage(key, from, to, snap.revision)) {
+          runtime.pendingInsertKey = undefined;
+          this.renderCardBanners(runtime);
+          runtime.measuredHeight = undefined;
+          this.relayoutRuntime(runtime);
+        }
+      });
+      const dismissBtn = doc.createElement("button");
+      dismissBtn.type = "button";
+      dismissBtn.className = "zmm-banner-btn";
+      dismissBtn.textContent = "忽略";
+      dismissBtn.addEventListener("mousedown", (event) => event.preventDefault());
+      dismissBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        runtime.pendingInsertKey = undefined;
+        this.renderCardBanners(runtime);
+        runtime.measuredHeight = undefined;
+        this.relayoutRuntime(runtime);
+      });
+      bar.append(msg, insertBtn, dismissBtn);
+      runtime.banners.append(bar);
+    }
+
+    if (runtime.imageNotice) {
+      const bar = doc.createElement("div");
+      bar.className = `zmm-banner ${runtime.imageNotice.error ? "zmm-banner-error" : "zmm-banner-info"}`;
+      const msg = doc.createElement("span");
+      msg.textContent = runtime.imageNotice.text;
+      bar.append(msg);
+      if (runtime.imageNotice.error) {
+        const closeBtn = doc.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.className = "zmm-banner-btn";
+        closeBtn.textContent = "关闭";
+        closeBtn.addEventListener("mousedown", (event) => event.preventDefault());
+        closeBtn.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          runtime.imageNotice = undefined;
+          this.renderCardBanners(runtime);
+          runtime.measuredHeight = undefined;
+          this.relayoutRuntime(runtime);
+        });
+        bar.append(closeBtn);
+      }
+      runtime.banners.append(bar);
+    }
+
+    runtime.banners.hidden = runtime.banners.childElementCount === 0;
+  }
+
+  private pushInlineInput(runtime: CardRuntime, pageIndex: number): void {
+    const ok = runtime.draft.edit(runtime.editor.value, runtime.displayedRevision);
+    if (!ok) {
+      runtime.staleEditNotice = true;
+      this.renderCardBanners(runtime);
+    } else if (runtime.staleEditNotice) {
+      runtime.staleEditNotice = false;
+      this.renderCardBanners(runtime);
+    }
+    const mounted = this.mountedPages.get(pageIndex);
+    if (mounted) this.layoutPage(mounted);
+  }
+
+  private applyInlineFormat(runtime: CardRuntime, marker: string): void {
+    if (runtime.draftState.status === "readonly") return;
+    if (runtime.inlinePreviewMode) this.toggleInlinePreview(runtime);
+    wrapMarkdownSelection(runtime.editor, marker);
+    this.resizeEditor(runtime.editor);
+    this.pushInlineInput(runtime, runtime.annotation.position.pageIndex);
+    runtime.editor.focus();
+  }
+
+  private applyInlineBlockMath(runtime: CardRuntime): void {
+    if (runtime.draftState.status === "readonly") return;
+    if (runtime.inlinePreviewMode) this.toggleInlinePreview(runtime);
+    insertBlockFormula(runtime.editor);
+    this.resizeEditor(runtime.editor);
+    this.pushInlineInput(runtime, runtime.annotation.position.pageIndex);
+    runtime.editor.focus();
+  }
+
+  private triggerFilePicker(runtime: CardRuntime): void {
+    if (runtime.draftState.status === "readonly") return;
+    runtime.suppressBlurClose = true;
+    runtime.fileInput.click();
+    const view = runtime.card.ownerDocument.defaultView;
+    const reset = () => {
+      view?.removeEventListener("focus", reset);
+      setTimeout(() => { runtime.suppressBlurClose = false; }, 120);
+    };
+    view?.addEventListener("focus", reset);
+  }
+
+  private toggleInlinePreview(runtime: CardRuntime): void {
+    if (!runtime.card.classList.contains("zmm-editing")) return;
+    runtime.inlinePreviewMode = !runtime.inlinePreviewMode;
+    runtime.inlinePreviewToggle.classList.toggle("zmm-active", runtime.inlinePreviewMode);
+    runtime.inlinePreviewToggle.setAttribute("aria-pressed", String(runtime.inlinePreviewMode));
+    runtime.editorWrap.classList.toggle("zmm-editor-hidden", runtime.inlinePreviewMode);
+    runtime.editor.classList.toggle("zmm-editor-hidden", runtime.inlinePreviewMode);
+    runtime.preview.classList.toggle("zmm-preview-hidden", !runtime.inlinePreviewMode);
+    if (runtime.inlinePreviewMode) {
+      this.updatePreview(runtime);
+    } else {
+      this.resizeEditor(runtime.editor);
+      runtime.editor.focus();
+    }
+    runtime.measuredHeight = undefined;
+    this.relayoutRuntime(runtime);
+  }
+
+  private async handleCardImageImports(runtime: CardRuntime, blobs: readonly Blob[]): Promise<void> {
+    for (const blob of blobs) {
+      if (this.destroyed || !runtime.mounted) return;
+      await this.handleCardImageImport(runtime, blob);
+    }
+  }
+
+  private async handleCardImageImport(runtime: CardRuntime, blob: Blob): Promise<void> {
+    if (runtime.draftState.status === "readonly") return;
+    const draft = runtime.draft;
+    const revision = runtime.displayedRevision;
+    const from = runtime.editor.selectionStart ?? runtime.editor.value.length;
+    const to = runtime.editor.selectionEnd ?? from;
+    const opId = ++runtime.imageOpSeq;
+
+    runtime.imageNotice = { text: "正在导入图片…" };
+    this.renderCardBanners(runtime);
+    runtime.measuredHeight = undefined;
+    this.relayoutRuntime(runtime);
+
+    try {
+      const { key } = await this.store.images.importImage(runtime.annotation.itemID, blob);
+      if (this.destroyed || !runtime.mounted || runtime.imageOpSeq !== opId) return;
+      runtime.imageNotice = undefined;
+      const inserted = draft.insertImage(key, from, to, revision);
+      if (!inserted) {
+        runtime.pendingInsertKey = key;
+      }
+      this.renderCardBanners(runtime);
+      runtime.measuredHeight = undefined;
+      this.relayoutRuntime(runtime);
+    } catch (error) {
+      if (this.destroyed || !runtime.mounted || runtime.imageOpSeq !== opId) return;
+      runtime.imageNotice = { text: formatImageError(error), error: true };
+      this.renderCardBanners(runtime);
+      runtime.measuredHeight = undefined;
+      this.relayoutRuntime(runtime);
+    }
+  }
+
+  private async finishInlineEdit(runtime: CardRuntime, pageIndex: number): Promise<void> {
+    const saved = await runtime.draft.flush();
+    if (!saved || !runtime.mounted) return;
+    runtime.suppressBlurClose = true;
+    this.closeEditor(runtime, pageIndex);
+    runtime.editor.blur();
+    runtime.suppressBlurClose = false;
+    this.refreshFocusState(runtime);
+    this.flushPendingRefresh();
+  }
+
+  private cancelInlineEdit(runtime: CardRuntime, pageIndex: number): void {
+    const cancelled = runtime.draft.cancel();
+    if (!cancelled) {
+      runtime.state.textContent = runtime.draftState.status === "saving"
+        ? "正在保存，暂无法取消"
+        : runtime.draftState.status === "conflict"
+          ? "请先解决外部冲突"
+          : runtime.state.textContent;
+      return;
+    }
+    runtime.staleEditNotice = false;
+    runtime.pendingInsertKey = undefined;
+    runtime.imageNotice = undefined;
+    runtime.imageOpSeq++;
+    this.renderCardBanners(runtime);
+    runtime.state.dataset.error = "false";
+    runtime.state.textContent = "已取消";
+    if (runtime.statusTimer) clearTimeout(runtime.statusTimer);
+    runtime.statusTimer = setTimeout(() => {
+      runtime.statusTimer = undefined;
+      if (runtime.mounted && runtime.draftState.status === "clean") {
+        runtime.state.textContent = "";
+        runtime.measuredHeight = undefined;
+        this.relayoutRuntime(runtime);
+      }
+    }, 1200);
+    runtime.suppressBlurClose = true;
+    this.closeEditor(runtime, pageIndex);
+    runtime.editor.blur();
+    runtime.suppressBlurClose = false;
+    this.refreshFocusState(runtime);
+    this.flushPendingRefresh();
+  }
+
+  private openSplitEditor(runtime: CardRuntime): void {
+    const doc = runtime.card.ownerDocument;
+    const wasInlineEditing = runtime.card.classList.contains("zmm-editing");
+    const selection = {
+      start: runtime.editor.selectionStart ?? runtime.editor.value.length,
+      end: runtime.editor.selectionEnd ?? runtime.editor.value.length,
+    };
+    const scrollTop = runtime.editor.scrollTop;
+
+    if (wasInlineEditing) {
+      runtime.suppressBlurClose = true;
+      this.closeEditor(runtime, runtime.annotation.position.pageIndex);
+      runtime.editor.blur();
+      runtime.suppressBlurClose = false;
+    }
+
+    this.setActive(runtime.annotation.key);
+    this.splitModal.open({
+      doc,
+      annotation: runtime.annotation,
+      draft: runtime.draft,
+      preferences: this.renderingPreferences,
+      resolveImage: (key) => this.store.images.resolve(this.attachmentID, key),
+      importImage: (annotationID, blob) => this.store.images.importImage(annotationID, blob),
+      onOpenLightbox: (src, alt) => this.lightbox.open(doc, src, alt),
+      onOpenExternalLink: (url) => this.openExternalLink(url),
+      initialSelection: selection,
+      initialScrollTop: scrollTop,
+      onClose: (nextSelection) => {
+        if (!runtime.mounted) return;
+        const len = runtime.editor.value.length;
+        const start = Math.max(0, Math.min(len, nextSelection.start));
+        const end = Math.max(start, Math.min(len, nextSelection.end));
+        runtime.editor.setSelectionRange(start, end);
+        runtime.measuredHeight = undefined;
+        this.relayoutRuntime(runtime);
+        this.flushPendingRefresh();
+      },
+    });
   }
 
   private layoutPage(mounted: MountedPage): void {
@@ -859,7 +1646,7 @@ export class ReaderSession {
       const column = mounted.columns[runtime.anchor.side];
       const expanded = column.root.classList.contains("zmm-margin-expanded");
       const cardY = position.y - (expanded ? column.scrollport.scrollTop : 0);
-      const lineEndY = cardY + Math.min(26, position.height / 2);
+      const lineEndY = cardY + Math.min(24, position.height / 2);
       if (expanded && (lineEndY < 0 || lineEndY > height)) continue;
       this.drawLeaderLine(mounted.lines, runtime, cardY, position.height, width);
     }
@@ -926,110 +1713,49 @@ export class ReaderSession {
     pageWidth: number,
   ): void {
     const doc = svg.ownerDocument;
-    const line = doc.createElementNS(SVG_NS, "polyline");
+    const path = doc.createElementNS(SVG_NS, "path");
     const dot = doc.createElementNS(SVG_NS, "circle");
-    const endY = cardY + Math.min(26, cardHeight / 2);
+    const startX = runtime.anchor.x;
+    const startY = runtime.anchor.y;
+    const endY = cardY + Math.min(24, cardHeight / 2);
     const isLeft = runtime.anchor.side === "left";
-    const elbowX = isLeft ? -12 : pageWidth - RIGHT_CARD_INSET - 12;
-    const endX = isLeft ? -CARD_GAP_FROM_PAGE : pageWidth - RIGHT_CARD_INSET;
-    line.classList.add("zmm-line");
-    line.dataset.annotationKey = runtime.annotation.key;
-    line.classList.toggle("zmm-hovered", this.hoveredKey === runtime.annotation.key);
-    line.setAttribute(
-      "points",
-      `${runtime.anchor.x},${runtime.anchor.y} ${elbowX},${runtime.anchor.y} ${endX},${endY}`,
+    const endX = isLeft ? -CARD_GAP_FROM_PAGE : pageWidth + CARD_GAP_FROM_PAGE;
+    const dx = endX - startX;
+    const ctrlOffset = Math.max(18, Math.min(72, Math.abs(dx) * 0.48));
+    const c1x = isLeft ? startX - ctrlOffset : startX + ctrlOffset;
+    const c2x = isLeft ? endX + ctrlOffset * 0.65 : endX - ctrlOffset * 0.65;
+
+    path.classList.add("zmm-line");
+    path.dataset.annotationKey = runtime.annotation.key;
+    path.classList.toggle("zmm-hovered", this.hoveredKey === runtime.annotation.key);
+    path.setAttribute(
+      "d",
+      `M ${roundCoord(startX)},${roundCoord(startY)} C ${roundCoord(c1x)},${roundCoord(startY)} ${roundCoord(c2x)},${roundCoord(endY)} ${roundCoord(endX)},${roundCoord(endY)}`,
     );
-    line.setAttribute("stroke", runtime.annotation.color);
+    path.setAttribute("stroke", runtime.annotation.color);
+
     dot.classList.add("zmm-line-dot");
     dot.dataset.annotationKey = runtime.annotation.key;
     dot.classList.toggle("zmm-hovered", this.hoveredKey === runtime.annotation.key);
-    dot.setAttribute("cx", String(runtime.anchor.x));
-    dot.setAttribute("cy", String(runtime.anchor.y));
+    dot.setAttribute("cx", String(roundCoord(startX)));
+    dot.setAttribute("cy", String(roundCoord(startY)));
     dot.setAttribute("r", "2.5");
     dot.setAttribute("fill", runtime.annotation.color);
-    svg.append(line, dot);
-  }
-
-  private queueSave(runtime: CardRuntime): void {
-    if (runtime.timer) clearTimeout(runtime.timer);
-    runtime.timer = setTimeout(() => {
-      runtime.timer = undefined;
-      void this.persist(runtime);
-    }, 700);
-  }
-
-  private async persist(runtime: CardRuntime): Promise<boolean> {
-    if (runtime.timer) clearTimeout(runtime.timer);
-    runtime.timer = undefined;
-    if (!runtime.dirty) return true;
-    if (runtime.saving || runtime.annotation.readOnly) return false;
-
-    const value = runtime.currentValue;
-    runtime.saving = true;
-    if (runtime.statusTimer) clearTimeout(runtime.statusTimer);
-    runtime.statusTimer = undefined;
-    runtime.state.dataset.error = "false";
-    runtime.state.textContent = "正在保存…";
-    try {
-      await this.store.saveComment(runtime.annotation.itemID, value);
-      runtime.originalValue = value;
-      runtime.annotation.comment = value;
-      runtime.dirty = runtime.currentValue !== value;
-      this.updatePreview(runtime);
-      runtime.state.textContent = runtime.dirty ? "有新修改" : "已保存";
-      if (!runtime.dirty) {
-        runtime.statusTimer = setTimeout(() => {
-          runtime.statusTimer = undefined;
-          if (!runtime.dirty && !runtime.saving && !runtime.annotation.readOnly) {
-            runtime.state.textContent = "";
-            runtime.measuredHeight = undefined;
-            this.relayoutRuntime(runtime);
-          }
-        }, 1200);
-      }
-      if (value.trim()) this.forcedKeys.delete(runtime.annotation.key);
-      return !runtime.dirty;
-    } catch (error) {
-      runtime.dirty = true;
-      runtime.state.dataset.error = "true";
-      runtime.state.textContent = error instanceof Error ? error.message : "保存失败";
-      (Zotero as any).logError?.(error);
-      return false;
-    } finally {
-      runtime.saving = false;
-      if (runtime.dirty && runtime.currentValue !== value) this.queueSave(runtime);
-      this.flushPendingRefresh();
-    }
-  }
-
-  private cancelEdit(runtime: CardRuntime): void {
-    if (runtime.timer) clearTimeout(runtime.timer);
-    runtime.timer = undefined;
-    runtime.currentValue = runtime.originalValue;
-    runtime.editor.value = runtime.originalValue;
-    runtime.annotation.comment = runtime.originalValue;
-    runtime.dirty = false;
-    runtime.state.dataset.error = "false";
-    runtime.state.textContent = runtime.annotation.readOnly ? "只读" : "已取消";
-    if (!runtime.annotation.readOnly) {
-      runtime.statusTimer = setTimeout(() => {
-        runtime.statusTimer = undefined;
-        runtime.state.textContent = "";
-        runtime.measuredHeight = undefined;
-        this.relayoutRuntime(runtime);
-      }, 1200);
-    }
-    this.updatePreview(runtime);
-    this.resizeEditor(runtime.editor);
-    runtime.editor.blur();
+    svg.append(path, dot);
   }
 
   private openEditor(runtime: CardRuntime, selectAll = false): void {
-    if (runtime.annotation.readOnly) return;
+    if (runtime.draftState.status === "readonly") return;
+    runtime.inlinePreviewMode = false;
+    runtime.inlinePreviewToggle.classList.remove("zmm-active");
+    runtime.inlinePreviewToggle.setAttribute("aria-pressed", "false");
     runtime.card.classList.add("zmm-editing");
+    runtime.inlineToolbar.classList.remove("zmm-editor-hidden");
     runtime.preview.classList.add("zmm-preview-hidden");
+    runtime.editorWrap.classList.remove("zmm-editor-hidden");
     runtime.editor.classList.remove("zmm-editor-hidden");
     this.resizeEditor(runtime.editor);
+    this.refreshCardThumbnails(runtime, runtime.draftState.text);
     const mounted = this.mountedPages.get(runtime.annotation.position.pageIndex);
     if (mounted) this.layoutPage(mounted);
     runtime.editor.focus();
@@ -1037,7 +1763,12 @@ export class ReaderSession {
   }
 
   private closeEditor(runtime: CardRuntime, pageIndex: number): void {
+    runtime.inlinePreviewMode = false;
+    runtime.inlinePreviewToggle.classList.remove("zmm-active");
+    runtime.inlinePreviewToggle.setAttribute("aria-pressed", "false");
     runtime.card.classList.remove("zmm-editing");
+    runtime.inlineToolbar.classList.add("zmm-editor-hidden");
+    runtime.editorWrap.classList.add("zmm-editor-hidden");
     runtime.editor.classList.add("zmm-editor-hidden");
     runtime.preview.classList.remove("zmm-preview-hidden");
     this.measurePreviewOverflow(runtime);
@@ -1047,15 +1778,20 @@ export class ReaderSession {
   }
 
   private updatePreview(runtime: CardRuntime): void {
+    const doc = runtime.preview.ownerDocument;
+    const state = runtime.draftState;
+    const value = state.text;
+    const generation = ++runtime.renderGeneration;
+    this.revokeRuntimeUrls(doc, runtime.objectURLs);
     runtime.previewMeasurementDirty = true;
-    const value = runtime.currentValue;
+
     if (value) {
       try {
-        runtime.preview.innerHTML = renderMarkdown(
-          value,
-          runtime.preview.ownerDocument,
-          this.renderingPreferences,
-        );
+        const rendered: Preview = renderPreview(value, doc, this.renderingPreferences);
+        runtime.preview.innerHTML = rendered.html;
+        renderPreviewCodeEnhancements(runtime.preview, doc);
+        this.hydrateTasks(runtime, rendered, state.revision);
+        this.hydrateImages(runtime, rendered, generation);
       } catch (error) {
         runtime.preview.textContent = value;
         (Zotero as any).logError?.(error);
@@ -1063,6 +1799,7 @@ export class ReaderSession {
     } else {
       runtime.preview.textContent = runtime.editor.placeholder;
     }
+
     runtime.preview.classList.toggle("zmm-empty-preview", !value);
     runtime.preview.classList.toggle("zmm-preview-expanded", runtime.previewExpanded);
     runtime.card.classList.toggle(
@@ -1072,6 +1809,223 @@ export class ReaderSession {
     this.applyRenderingPreferences(runtime);
     this.measurePreviewOverflow(runtime);
     this.syncPreviewDOM(runtime);
+  }
+
+  private hydrateTasks(
+    runtime: CardRuntime,
+    rendered: Preview,
+    revision: number,
+  ): void {
+    const doc = runtime.preview.ownerDocument;
+    const slots = queryElements(runtime.preview, ".zmm-task-slot");
+    const readOnly = runtime.draftState.status === "readonly";
+    slots.forEach((slot, index) => {
+      const task = rendered.tasks[index];
+      if (!task) return;
+      const checkbox = doc.createElement("input");
+      checkbox.type = "checkbox";
+      checkbox.className = "zmm-task-checkbox";
+      checkbox.checked = task.checked;
+      checkbox.disabled = readOnly;
+      checkbox.setAttribute("aria-label", task.checked ? "已完成任务" : "未完成任务");
+      const li = slot.closest("li");
+      li?.classList.add("zmm-task-item");
+      li?.classList.toggle("zmm-task-checked", task.checked);
+      checkbox.addEventListener("pointerdown", (event) => event.stopPropagation());
+      checkbox.addEventListener("click", (event) => event.stopPropagation());
+      checkbox.addEventListener("change", (event) => {
+        event.stopPropagation();
+        const ok = runtime.draft.toggleTask(task, revision);
+        if (!ok && runtime.mounted) {
+          this.updatePreview(runtime);
+        }
+      });
+      slot.replaceWith(checkbox);
+    });
+  }
+
+  private hydrateImages(
+    runtime: CardRuntime,
+    rendered: Preview,
+    generation: number,
+  ): void {
+    const doc = runtime.preview.ownerDocument;
+    const pageIndex = runtime.annotation.position.pageIndex;
+
+    // Enhance remote images (when allowRemoteImages is enabled)
+    for (const remoteImg of queryElements<HTMLImageElement>(runtime.preview, "img[src]")) {
+      remoteImg.classList.add("zmm-preview-image");
+      const onSettled = () => {
+        if (!runtime.mounted || runtime.renderGeneration !== generation) return;
+        this.scheduleImageRelayout(pageIndex);
+      };
+      remoteImg.addEventListener("load", onSettled);
+      remoteImg.addEventListener("error", onSettled);
+      remoteImg.addEventListener("pointerdown", (event) => event.stopPropagation());
+      remoteImg.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        this.lightbox.open(doc, remoteImg.src, remoteImg.alt);
+      });
+    }
+
+    // Hydrate zmm-att image slots in DOM order
+    const slots = queryElements(runtime.preview, ".zmm-image-slot");
+    slots.forEach((slot, index) => {
+      const meta = rendered.images[index];
+      if (!meta) return;
+
+      const figure = doc.createElement("figure");
+      figure.className = "zmm-image-figure zmm-image-loading";
+      figure.dataset.imageKey = meta.key;
+
+      const skeleton = doc.createElement("div");
+      skeleton.className = "zmm-image-skeleton";
+      skeleton.textContent = `加载图片：${meta.alt || "图片"}…`;
+      figure.append(skeleton);
+      slot.replaceWith(figure);
+
+      const load = async () => {
+        figure.className = "zmm-image-figure zmm-image-loading";
+        figure.replaceChildren(skeleton);
+        try {
+          const blob = await this.store.images.resolve(this.attachmentID, meta.key);
+          if (this.destroyed || !runtime.mounted || runtime.renderGeneration !== generation) {
+            return;
+          }
+          const url = await createObjectUrlForDoc(doc, blob);
+          if (this.destroyed || !runtime.mounted || runtime.renderGeneration !== generation) {
+            revokeObjectUrlForDoc(doc, url);
+            return;
+          }
+          runtime.objectURLs.push(url);
+          const img = doc.createElement("img");
+          img.className = "zmm-preview-image";
+          img.src = url;
+          img.alt = meta.alt || "图片";
+          const onSettled = () => {
+            if (this.destroyed || !runtime.mounted || runtime.renderGeneration !== generation) return;
+            this.scheduleImageRelayout(pageIndex);
+          };
+          img.addEventListener("load", onSettled);
+          img.addEventListener("error", onSettled);
+          img.addEventListener("pointerdown", (event) => event.stopPropagation());
+          img.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            this.lightbox.open(doc, url, img.alt);
+          });
+          figure.className = "zmm-image-figure";
+          figure.replaceChildren(img);
+          if (meta.alt && meta.alt !== "image" && meta.alt !== "图片") {
+            const caption = doc.createElement("figcaption");
+            caption.className = "zmm-image-caption";
+            caption.textContent = meta.alt;
+            figure.append(caption);
+          }
+          this.scheduleImageRelayout(pageIndex);
+        } catch (error) {
+          if (this.destroyed || !runtime.mounted || runtime.renderGeneration !== generation) {
+            return;
+          }
+          figure.className = "zmm-image-figure zmm-image-error";
+          const msg = doc.createElement("span");
+          msg.className = "zmm-image-error-msg";
+          msg.textContent = formatImageError(error);
+          const retryBtn = doc.createElement("button");
+          retryBtn.type = "button";
+          retryBtn.className = "zmm-image-retry";
+          retryBtn.append(createIcon(doc, "retry", 12));
+          const retryLabel = doc.createElement("span");
+          retryLabel.textContent = "重试";
+          retryBtn.append(retryLabel);
+          retryBtn.addEventListener("pointerdown", (event) => event.stopPropagation());
+          retryBtn.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            void load();
+          });
+          figure.replaceChildren(msg, retryBtn);
+          this.scheduleImageRelayout(pageIndex);
+        }
+      };
+
+      void load();
+    });
+  }
+
+  private refreshCardThumbnails(runtime: CardRuntime, source: string): void {
+    const doc = runtime.card.ownerDocument;
+    const refs = findImageReferences(source);
+    const generation = ++runtime.thumbGeneration;
+    this.revokeRuntimeUrls(doc, runtime.thumbObjectURLs);
+    runtime.thumbStrip.replaceChildren();
+
+    if (!refs.length) {
+      runtime.thumbStrip.hidden = true;
+      return;
+    }
+    runtime.thumbStrip.hidden = false;
+
+    refs.forEach((ref, index) => {
+      const chip = doc.createElement("div");
+      chip.className = "zmm-thumb-item";
+
+      const previewBtn = doc.createElement("button");
+      previewBtn.type = "button";
+      previewBtn.className = "zmm-thumb-preview";
+      previewBtn.title = ref.alt || ref.key;
+      const placeholder = doc.createElement("span");
+      placeholder.className = "zmm-thumb-placeholder";
+      placeholder.append(createIcon(doc, "image", 12));
+      previewBtn.append(placeholder);
+      previewBtn.addEventListener("mousedown", (event) => event.preventDefault());
+      previewBtn.addEventListener("pointerdown", (event) => event.stopPropagation());
+
+      const removeBtn = doc.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "zmm-thumb-remove";
+      removeBtn.title = "从批注中移除此图片引用";
+      removeBtn.setAttribute("aria-label", "移除图片引用");
+      removeBtn.append(createIcon(doc, "close", 10));
+      removeBtn.addEventListener("mousedown", (event) => event.preventDefault());
+      removeBtn.addEventListener("pointerdown", (event) => event.stopPropagation());
+      removeBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        if (runtime.draftState.status === "readonly") return;
+        const snap = runtime.draft.snapshot();
+        const next = removeImageReferenceAt(snap.text, index);
+        if (next !== snap.text) {
+          runtime.draft.edit(next, snap.revision);
+        }
+      });
+
+      chip.append(previewBtn);
+      if (runtime.draftState.status !== "readonly") chip.append(removeBtn);
+      runtime.thumbStrip.append(chip);
+
+      void this.store.images.resolve(this.attachmentID, ref.key).then(async (blob) => {
+        if (this.destroyed || !runtime.mounted || runtime.thumbGeneration !== generation) return;
+        const url = await createObjectUrlForDoc(doc, blob);
+        if (this.destroyed || !runtime.mounted || runtime.thumbGeneration !== generation) {
+          revokeObjectUrlForDoc(doc, url);
+          return;
+        }
+        runtime.thumbObjectURLs.push(url);
+        const img = doc.createElement("img");
+        img.src = url;
+        img.alt = ref.alt || "缩略图";
+        previewBtn.replaceChildren(img);
+        previewBtn.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          this.lightbox.open(doc, url, ref.alt || "图片");
+        });
+      }).catch(() => {
+        // Keep placeholder icon when offline/missing
+      });
+    });
   }
 
   private measurePreviewOverflow(runtime: CardRuntime): void {
@@ -1100,13 +2054,17 @@ export class ReaderSession {
       || runtime.focusWithin
       || runtime.selectionWithin
       || runtime.pointerSelecting
+      || runtime.inlinePreviewMode
     );
     runtime.previewExpanded = expanded;
     runtime.preview.classList.toggle("zmm-preview-expanded", expanded);
     runtime.preview.setAttribute("aria-expanded", String(expanded));
     runtime.expandButton.hidden = !runtime.truncated;
-    runtime.expandButton.textContent = runtime.pinnedExpanded ? "取消固定" : "固定展开";
+    const pinLabel = runtime.pinnedExpanded ? "取消固定展开" : "固定展开";
+    runtime.expandButton.title = pinLabel;
+    runtime.expandButton.setAttribute("aria-label", pinLabel);
     runtime.expandButton.setAttribute("aria-pressed", String(runtime.pinnedExpanded));
+    runtime.expandButton.classList.toggle("zmm-active", runtime.pinnedExpanded);
     runtime.card.classList.toggle("zmm-preview-open", expanded);
     runtime.card.classList.toggle("zmm-preview-pinned", runtime.pinnedExpanded);
   }
@@ -1140,6 +2098,7 @@ export class ReaderSession {
   }
 
   private refreshFocusState(runtime: CardRuntime): void {
+    if (!runtime.mounted) return;
     runtime.focusWithin = runtime.card.ownerDocument.activeElement !== null
       && runtime.card.contains(runtime.card.ownerDocument.activeElement);
     if (runtime.focusWithin) {
@@ -1154,6 +2113,7 @@ export class ReaderSession {
     if (runtime.collapseTimer) clearTimeout(runtime.collapseTimer);
     runtime.collapseTimer = setTimeout(() => {
       runtime.collapseTimer = undefined;
+      if (!runtime.mounted || this.destroyed) return;
       runtime.selectionWithin = this.hasSelectionWithin(runtime);
       if (
         runtime.pointerInside
@@ -1162,8 +2122,7 @@ export class ReaderSession {
         || runtime.pointerSelecting
         || runtime.pinnedExpanded
         || runtime.card.classList.contains("zmm-editing")
-        || runtime.saving
-        || this.destroyed
+        || runtime.draftState.status === "saving"
       ) return;
       runtime.hoverExpanded = false;
       this.changePreviewState(runtime);
@@ -1175,8 +2134,6 @@ export class ReaderSession {
     this.syncPreviewDOM(runtime);
     if (wasExpanded === runtime.previewExpanded) return;
     runtime.measuredHeight = undefined;
-    // layoutPage captures the old positions and keeps the active expanded
-    // preview at the same top edge while pushing cards below it down.
     this.relayoutRuntime(runtime);
   }
 
@@ -1186,17 +2143,68 @@ export class ReaderSession {
     this.interactionDocument = doc;
     doc.addEventListener("pointerup", this.onDocumentPointerUp, true);
     doc.addEventListener("selectionchange", this.onDocumentSelectionChange);
-    doc.fonts?.addEventListener("loadingdone", this.onFontsLoaded);
-    void doc.fonts?.ready.then(() => {
-      if (this.interactionDocument === doc && !this.destroyed) this.remeasurePreviews();
-    });
+    try {
+      doc.fonts?.addEventListener("loadingdone", this.onFontsLoaded);
+      void doc.fonts?.ready.then(() => {
+        if (this.interactionDocument === doc && !this.destroyed) this.remeasurePreviews();
+      });
+    } catch {
+      // Some sandboxed documents do not expose FontFaceSet listeners cleanly.
+    }
+    try {
+      // Always instantiate MutationObserver from the privileged chrome window (never
+      // the content iframe window) so Gecko Xray wrappers never reject chrome callbacks
+      // or option dictionaries across compartments.
+      const chromeWin = (Zotero as any)?.getMainWindow?.() as
+        | (Window & { MutationObserver?: typeof MutationObserver })
+        | undefined;
+      const ObserverCtor = chromeWin?.MutationObserver ?? globalThis.MutationObserver;
+      if (typeof ObserverCtor === "function" && doc.documentElement) {
+        const observer = new ObserverCtor(this.onThemeChange);
+        observer.observe(doc.documentElement, {
+          attributes: true,
+          attributeFilter: ["class", "style", "data-color-scheme"],
+        });
+        if (doc.body) {
+          observer.observe(doc.body, {
+            attributes: true,
+            attributeFilter: ["class", "style", "data-color-scheme"],
+          });
+        }
+        this.themeObserver = observer;
+      }
+    } catch {
+      this.themeObserver = undefined;
+    }
+    try {
+      const chromeWin = (Zotero as any)?.getMainWindow?.() as Window | undefined;
+      const mql = chromeWin?.matchMedia?.("(prefers-color-scheme: dark)")
+        ?? doc.defaultView?.matchMedia?.("(prefers-color-scheme: dark)");
+      if (mql) {
+        this.themeMediaQuery = mql;
+        mql.addEventListener?.("change", this.onThemeChange);
+      }
+    } catch {
+      this.themeMediaQuery = undefined;
+    }
+    this.syncDocumentTheme();
   }
 
   private unbindInteractionDocument(): void {
+    this.themeObserver?.disconnect();
+    this.themeObserver = undefined;
+    this.themeMediaQuery?.removeEventListener?.("change", this.onThemeChange);
+    this.themeMediaQuery = undefined;
     this.interactionDocument?.removeEventListener("pointerup", this.onDocumentPointerUp, true);
     this.interactionDocument?.removeEventListener("selectionchange", this.onDocumentSelectionChange);
     this.interactionDocument?.fonts?.removeEventListener("loadingdone", this.onFontsLoaded);
     this.interactionDocument = undefined;
+  }
+
+  private syncDocumentTheme(): void {
+    if (!this.interactionDocument || !this.overlayRoot) return;
+    const theme = detectDocumentTheme(this.interactionDocument);
+    this.overlayRoot.setAttribute("data-zmm-theme", theme);
   }
 
   private remeasurePreviews(): void {
@@ -1283,11 +2291,13 @@ export class ReaderSession {
     const mode = [
       mounted.overlay.classList.contains("zmm-low-zoom") ? "low" : "normal",
       runtime.card.classList.contains("zmm-editing") ? "editing" : "preview",
+      runtime.inlinePreviewMode ? "inline-preview" : "inline-edit",
       runtime.previewExpanded ? "expanded" : "collapsed",
+      runtime.banners.hidden ? "nobanner" : "banner",
       runtime.state.textContent ? "status" : "plain",
     ].join(":");
     if (runtime.measuredHeight === undefined || runtime.heightMode !== mode) {
-      runtime.measuredHeight = measureHeight(runtime.card, runtime.currentValue);
+      runtime.measuredHeight = measureHeight(runtime.card, runtime.draftState.text);
       runtime.heightMode = mode;
     }
     return runtime.measuredHeight;
@@ -1300,8 +2310,14 @@ export class ReaderSession {
 
   private resizeEditor(editor: HTMLTextAreaElement): void {
     editor.style.height = "0px";
-    const fallback = Math.min(156, Math.max(37, 24 + editor.value.split("\n").length * 18));
-    const height = Math.min(156, Math.max(37, editor.scrollHeight || fallback));
+    const fallback = Math.min(
+      INLINE_EDITOR_MAX_HEIGHT,
+      Math.max(48, 24 + editor.value.split("\n").length * 19),
+    );
+    const height = Math.min(
+      INLINE_EDITOR_MAX_HEIGHT,
+      Math.max(48, editor.scrollHeight || fallback),
+    );
     editor.style.height = `${height}px`;
   }
 
@@ -1344,9 +2360,12 @@ export class ReaderSession {
   }
 
   private hasBlockingEditor(): boolean {
+    if (this.splitModal.isOpen) return true;
     return this.cardRuntimes().some(
       (runtime) =>
-        runtime.saving || runtime.editor.ownerDocument.activeElement === runtime.editor,
+        runtime.draftState.status === "saving"
+        || runtime.card.classList.contains("zmm-editing")
+        || runtime.editor.ownerDocument.activeElement === runtime.editor,
     );
   }
 
@@ -1398,6 +2417,7 @@ export class ReaderSession {
     if (!this.overlayRoot) {
       this.overlayRoot = doc.createElement("div");
       this.overlayRoot.className = "zmm-overlay-root";
+      this.overlayRoot.setAttribute("data-zmm-theme", detectDocumentTheme(doc));
     }
     if (this.overlayRoot.parentElement !== host) host.append(this.overlayRoot);
     this.applyCardGeometry();
@@ -1452,14 +2472,31 @@ export class ReaderSession {
     };
   }
 
+  private revokeRuntimeUrls(doc: Document, urls: string[]): void {
+    for (const url of urls.splice(0)) {
+      revokeObjectUrlForDoc(doc, url);
+    }
+  }
+
   private unmountPage(pageIndex: number): void {
     const mounted = this.mountedPages.get(pageIndex);
     if (!mounted) return;
     for (const runtime of mounted.runtimes) {
-      if (runtime.timer) clearTimeout(runtime.timer);
+      runtime.mounted = false;
+      runtime.imageOpSeq++;
+      runtime.renderGeneration++;
+      runtime.thumbGeneration++;
+      if (this.splitModal.isOpenFor(runtime.annotation.key)) {
+        this.splitModal.close();
+      }
       if (runtime.statusTimer) clearTimeout(runtime.statusTimer);
       if (runtime.expandTimer) clearTimeout(runtime.expandTimer);
       if (runtime.collapseTimer) clearTimeout(runtime.collapseTimer);
+      const doc = runtime.card.ownerDocument;
+      this.revokeRuntimeUrls(doc, runtime.objectURLs);
+      this.revokeRuntimeUrls(doc, runtime.thumbObjectURLs);
+      runtime.unsubscribe();
+      runtime.draft.release();
     }
     mounted.overlay.remove();
     mounted.handle.element.classList.remove("zmm-page");
@@ -1468,6 +2505,8 @@ export class ReaderSession {
 
   private removeUi(): void {
     this.unbindInteractionDocument();
+    this.splitModal.close();
+    this.lightbox.close();
     for (const pageIndex of [...this.mountedPages.keys()]) this.unmountPage(pageIndex);
     try {
       const viewer = this.adapter.viewerElement();
@@ -1494,21 +2533,14 @@ function typeLabel(type: MarginAnnotation["type"]): string {
   }[type];
 }
 
-function wrapMarkdownSelection(editor: HTMLTextAreaElement, marker: string): void {
-  const start = editor.selectionStart;
-  const end = editor.selectionEnd;
-  const selected = editor.value.slice(start, end);
-  editor.setRangeText(`${marker}${selected}${marker}`, start, end, "select");
-  if (!selected) {
-    const cursor = start + marker.length;
-    editor.setSelectionRange(cursor, cursor);
-  }
-}
-
 function measureHeight(card: HTMLElement, value: string): number {
   const measured = card.getBoundingClientRect().height || card.scrollHeight;
   if (measured > 0) return measured;
   return Math.min(210, Math.max(70, 54 + value.split("\n").length * 18));
+}
+
+function roundCoord(value: number): number {
+  return Math.round(value * 10) / 10;
 }
 
 function setPixelStyle(

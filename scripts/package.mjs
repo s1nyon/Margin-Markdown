@@ -5,11 +5,9 @@ import path from "node:path";
 import packageJSON from "../package.json" with { type: "json" };
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const command = process.platform === "win32" ? "pnpm.cmd" : "pnpm";
-const result = spawnSync(command, ["build"], {
+const result = spawnSync(process.execPath, [path.join(root, "scripts", "build.mjs")], {
   cwd: root,
   stdio: "inherit",
-  shell: process.platform === "win32",
 });
 
 if (result.error) throw result.error;
