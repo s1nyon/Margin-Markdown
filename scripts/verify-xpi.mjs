@@ -21,7 +21,6 @@ const required = [
   "THIRD_PARTY_NOTICES.md",
   "content/vendor/licenses/katex-LICENSE",
   "content/vendor/licenses/markdown-it-LICENSE",
-  "content/vendor/licenses/markdown-it-texmath-license.txt",
   "content/vendor/licenses/dompurify-LICENSE",
   "content/vendor/licenses/dompurify-LICENSE-MPL",
   "content/vendor/licenses/argparse-LICENSE",

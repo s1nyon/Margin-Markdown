@@ -6,4 +6,4 @@ Margin Markdown is derived from Zotero Margin Comments by XiaoDuComrade, license
 
 ## Runtime dependencies
 
-The Markdown and math renderer includes KaTeX, markdown-it, markdown-it-texmath, and DOMPurify. markdown-it bundles argparse, entities, linkify-it, mdurl, punycode.js, and uc.micro. Their license texts are included in the installer's `content/vendor/licenses/` directory. The KaTeX stylesheet and WOFF2 fonts are embedded in the runtime bundle so they work offline inside Zotero's PDF reader.
+The Markdown and math renderer includes KaTeX, markdown-it, and DOMPurify. markdown-it bundles argparse, entities, linkify-it, mdurl, punycode.js, and uc.micro. Their license texts are included in the installer's `content/vendor/licenses/` directory. The KaTeX stylesheet and WOFF2 fonts are embedded in the runtime bundle so they work offline inside Zotero's PDF reader.

@@ -3,7 +3,6 @@ Third-party software included in the Margin Markdown installer:
 - Zotero Margin Comments 0.8.6 by XiaoDuComrade — MIT; see `content/vendor/licenses/margin-markdown-upstream-LICENSE`.
 - KaTeX — MIT.
 - markdown-it — MIT.
-- markdown-it-texmath — MIT.
 - DOMPurify — Apache-2.0 or MPL-2.0.
 - argparse — PSF-2.0.
 - entities — BSD-2-Clause.

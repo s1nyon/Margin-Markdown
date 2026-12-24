@@ -1,9 +1,9 @@
 import createDOMPurify from "dompurify";
-import katex from "katex";
+import { mathPlugin, plainMath } from "./math-plugin";
 import MarkdownIt from "markdown-it";
-import texmath from "markdown-it-texmath";
+import { notesPlugin, imageURL, type PreviewEnv } from "./notes-plugin";
 
-import type { RenderOptions } from "../core/contracts";
+import type { RenderOptions, Preview } from "../core/contracts";
 export type { RenderOptions } from "../core/contracts";
 
 export interface RenderingPreferences extends RenderOptions {
@@ -15,68 +15,77 @@ export interface RenderingPreferences extends RenderOptions {
 
 const MAX_CACHE_ENTRIES = 200;
 const MAX_CACHE_SOURCE_LENGTH = 12_000;
-const renderedCache = new Map<string, string>();
+const renderedCache = new Map<string, Preview>();
 const purifiers = new WeakMap<Window, ReturnType<typeof createDOMPurify>>();
-const MATH_DELIMITERS = /(\\\[([\s\S]*?)\\\]|\\\(([\s\S]*?)\\\)|\$\$([\s\S]*?)\$\$|(?<!\\)\$(?!\$)([^\n$]+?)\$(?!\$))/g;
+const parsers = new Map<string, MarkdownIt.MarkdownIt>();
 
-const KATEX_OPTIONS = {
-  output: "htmlAndMathml" as const,
-  throwOnError: true,
-  strict: "warn" as const,
-  trust: false,
-  maxExpand: 1000,
-  maxSize: 20,
-};
+export function renderMarkdown(source: string, doc: Document, options: RenderOptions): string {
+  return renderPreview(source, doc, options).html;
+}
 
-export function renderMarkdown(
-  source: string,
-  doc: Document,
-  options: RenderOptions,
-): string {
-  const key = `${options.markdown ? 1 : 0}${options.latex ? 1 : 0}\n${source}`;
+export function renderPreview(source: string, doc: Document, options: RenderOptions): Preview {
+  const breaks = options.breaks !== false;
+  const remote = options.allowRemoteImages === true;
+  const key = [options.markdown, options.latex, breaks, remote].join(",") + "\n" + source;
   const cached = renderedCache.get(key);
-  if (cached !== undefined) {
+  if (cached) {
     renderedCache.delete(key);
     renderedCache.set(key, cached);
     return cached;
   }
 
+  const env: PreviewEnv = { source, remote, images: [], tasks: [] };
   let html: string;
   try {
-    html = options.markdown
-      ? createMarkdownParser(options.latex).render(source)
-      : renderPlainText(source, options.latex);
+    if (options.markdown) {
+      const parserKey = String(options.latex) + breaks;
+      let parser = parsers.get(parserKey);
+      if (!parser) {
+        parser = createMarkdownParser(options.latex, breaks);
+        parsers.set(parserKey, parser);
+      }
+      html = parser.render(source, env);
+    } else {
+      html = options.latex ? plainMath(source, wrapPlainText) : wrapPlainText(source);
+    }
   } catch {
-    html = `<pre class="zmm-render-fallback">${escapeHTML(source)}</pre>`;
+    env.images.length = env.tasks.length = 0;
+    html = '<pre class="zmm-render-fallback">' + escapeHTML(source) + '</pre>';
   }
-
-  const safeHTML = sanitizeHTML(html, doc);
-  if (source.length <= MAX_CACHE_SOURCE_LENGTH) {
-    renderedCache.set(key, safeHTML);
+  const preview = Object.freeze({
+    html: sanitizeHTML(html, doc),
+    images: Object.freeze(env.images.map(image => Object.freeze(image))),
+    tasks: Object.freeze(env.tasks.map(task => Object.freeze(task))),
+  });
+  if (source.length <= MAX_CACHE_SOURCE_LENGTH && preview.html.length <= 256_000) {
+    renderedCache.set(key, preview);
     if (renderedCache.size > MAX_CACHE_ENTRIES) {
       const oldest = renderedCache.keys().next().value;
       if (oldest !== undefined) renderedCache.delete(oldest);
     }
   }
-  return safeHTML;
+  return preview;
 }
 
 export function clearRenderCache(): void {
   renderedCache.clear();
 }
 
-function createMarkdownParser(latex: boolean): MarkdownIt.MarkdownIt {
+function createMarkdownParser(latex: boolean, breaks: boolean): MarkdownIt.MarkdownIt {
   const parser = new MarkdownIt({
     html: false,
-    breaks: false,
-    linkify: false,
+    breaks,
+    linkify: true,
     typographer: false,
   });
-  parser.validateLink = isAllowedLink;
+  parser.validateLink = url => imageURL.test(url) || isAllowedLink(url);
+  const normalize = parser.normalizeLink.bind(parser);
+  parser.normalizeLink = url => imageURL.test(url) ? url : normalize(url);
 
   const defaultLinkOpen = parser.renderer.rules.link_open;
   parser.renderer.rules.link_open = (tokens, index, renderOptions, env, renderer) => {
     const token = tokens[index];
+    if (!isAllowedLink(String(token.attrGet("href") ?? ""))) return "<a>";
     token.attrSet("target", "_blank");
     token.attrSet("rel", "noopener noreferrer");
     return defaultLinkOpen
@@ -84,40 +93,9 @@ function createMarkdownParser(latex: boolean): MarkdownIt.MarkdownIt {
       : renderer.renderToken(tokens, index, renderOptions);
   };
 
-  if (latex) {
-    parser.use(texmath, {
-      engine: katex,
-      delimiters: ["dollars", "brackets"],
-      katexOptions: { ...KATEX_OPTIONS, macros: {} },
-    });
-  }
+  parser.use(notesPlugin);
+  if (latex) parser.use(mathPlugin);
   return parser;
-}
-
-function renderPlainText(source: string, latex: boolean): string {
-  if (!latex) return wrapPlainText(source);
-
-  let output = "";
-  let cursor = 0;
-  MATH_DELIMITERS.lastIndex = 0;
-  for (const match of source.matchAll(MATH_DELIMITERS)) {
-    const start = match.index ?? 0;
-    output += wrapPlainText(source.slice(cursor, start));
-    const delimiter = match[0];
-    const displayMode = delimiter.startsWith("$$") || delimiter.startsWith("\\[");
-    const tex = match[2] ?? match[3] ?? match[4] ?? match[5] ?? "";
-    try {
-      output += katex.renderToString(tex, {
-        ...KATEX_OPTIONS,
-        displayMode,
-        macros: {},
-      });
-    } catch {
-      output += `<span class="zmm-math-fallback">${escapeHTML(delimiter)}</span>`;
-    }
-    cursor = start + delimiter.length;
-  }
-  return output + wrapPlainText(source.slice(cursor));
 }
 
 function wrapPlainText(source: string): string {

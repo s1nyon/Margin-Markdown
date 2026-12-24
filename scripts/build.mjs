@@ -16,7 +16,6 @@ await mkdir(licensesDestination, { recursive: true });
 const licenseFiles = [
   ["katex", "LICENSE"],
   ["markdown-it", "LICENSE"],
-  ["markdown-it-texmath", "license.txt"],
   ["dompurify", "LICENSE"],
   ["dompurify", "LICENSE-MPL"],
 ];
