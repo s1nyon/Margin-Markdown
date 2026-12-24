@@ -3,10 +3,8 @@ import katex from "katex";
 import MarkdownIt from "markdown-it";
 import texmath from "markdown-it-texmath";
 
-export interface RenderOptions {
-  markdown: boolean;
-  latex: boolean;
-}
+import type { RenderOptions } from "../core/contracts";
+export type { RenderOptions } from "../core/contracts";
 
 export interface RenderingPreferences extends RenderOptions {
   cardWidth: number;

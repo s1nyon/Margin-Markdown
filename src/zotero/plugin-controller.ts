@@ -14,6 +14,8 @@ const COMPACT_NOTE_SETTING_SELECTOR = '[data-zmm-setting="compact-note-icons"]';
 const RENDER_SETTING_SELECTOR = "[data-zmm-render-setting]";
 const DEFAULT_RENDERING_PREFERENCES: RenderingPreferences = {
   markdown: true,
+  breaks: true,
+  allowRemoteImages: false,
   latex: true,
   cardWidth: 300,
   previewFontSize: 100,
@@ -55,7 +57,7 @@ export class PluginController {
   };
 
   private readonly notifierObserver = {
-    notify: (event: string, type: string) => {
+    notify: (event: string, type: string, ids: number[] = []) => {
       if (type === "tab") {
         this.pruneSessions();
         return;
@@ -63,6 +65,7 @@ export class PluginController {
       if (type !== "item" || !["add", "modify", "delete", "trash"].includes(event)) {
         return;
       }
+      if (event === "modify" || event === "trash") this.store.refreshDrafts(ids);
       this.pruneSessions();
       for (const session of this.sessions.values()) void session.refresh();
     },
@@ -116,6 +119,9 @@ export class PluginController {
 
     for (const session of this.sessions.values()) session.destroy();
     this.sessions.clear();
+    if (!(await this.store.drafts.flushAll())) {
+      (Zotero as any).logError?.(new Error("部分批注未保存，请检查写入权限或冲突"));
+    }
     this.preferenceDocuments.clear();
     if (this.preferencePaneID) {
       try {
@@ -254,7 +260,7 @@ export class PluginController {
   private readRenderingPreferences(): RenderingPreferences {
     const read = (key: keyof RenderingPreferences): unknown => {
       try {
-        const value = (Zotero.Prefs as any).get(`${config.prefsPrefix}.rendering.${key}`);
+        const value = (Zotero.Prefs as any).get(`${config.prefsPrefix}.rendering.${key}`, true);
         return value === undefined ? DEFAULT_RENDERING_PREFERENCES[key] : value;
       } catch {
         return DEFAULT_RENDERING_PREFERENCES[key];
@@ -264,6 +270,8 @@ export class PluginController {
     const mathScale = Number(read("mathScale"));
     return {
       markdown: Boolean(read("markdown")),
+      breaks: Boolean(read("breaks")),
+      allowRemoteImages: read("allowRemoteImages") === true,
       latex: Boolean(read("latex")),
       cardWidth: clampCardWidth(Number(read("cardWidth"))),
       previewFontSize: clampPercent(previewFontSize),

@@ -1,7 +1,20 @@
+import { CommentConflict, DraftManager } from "../core/drafts";
 import { isSupportedType, parsePosition } from "../core/annotation-model";
 import type { MarginAnnotation } from "../core/types";
 
 export class AnnotationStore {
+  readonly drafts = new DraftManager((id, value, expected) =>
+    this.saveComment(id, value, expected));
+
+  refreshDrafts(ids: readonly number[]): void {
+    for (const id of ids) {
+      const item = (Zotero.Items as any).get(id);
+      if (item?.isAnnotation?.()) {
+        this.drafts.refresh(id, String(item.annotationComment ?? ""), !!item.deleted || item.isEditable?.() === false);
+      }
+    }
+  }
+
   list(attachmentID: number): MarginAnnotation[] {
     const attachment = (Zotero.Items as any).get(attachmentID);
     if (!attachment || typeof attachment.getAnnotations !== "function") return [];
@@ -12,17 +25,26 @@ export class AnnotationStore {
       .filter((item: MarginAnnotation | undefined): item is MarginAnnotation => !!item);
   }
 
-  async saveComment(itemID: number, value: string): Promise<void> {
+  async saveComment(itemID: number, value: string, expected?: string): Promise<void> {
     const item = (Zotero.Items as any).get(itemID);
-    if (!item?.isAnnotation?.()) {
+    if (!item?.isAnnotation?.() || item.deleted) {
       throw new Error("批注已经不存在");
     }
     if (item.isEditable?.() === false) {
       throw new Error("此批注为只读，无法编辑");
     }
 
+    const original = String(item.annotationComment ?? "");
+    if (original === value) return;
+    if (expected !== undefined && original !== expected) throw new CommentConflict(original);
     item.annotationComment = value;
-    await item.saveTx();
+    try {
+      await item.saveTx();
+    } catch (error) {
+      // A rejected transaction must not leave a false "already saved" value on the cached item.
+      if (item.annotationComment === value) item.annotationComment = original;
+      throw error;
+    }
   }
 
   private toMarginAnnotation(item: any): MarginAnnotation | undefined {
