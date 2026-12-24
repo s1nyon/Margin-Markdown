@@ -11,6 +11,7 @@ export class AnnotationStore implements ReaderBackend {
 
   refreshDrafts(ids: readonly number[]): void {
     for (const id of ids) {
+      if (!this.drafts.has(id)) continue;
       const item = (Zotero.Items as any).get(id);
       if (item?.isAnnotation?.()) {
         this.drafts.refresh(id, String(item.annotationComment ?? ""), !!item.deleted || item.isEditable?.() === false);

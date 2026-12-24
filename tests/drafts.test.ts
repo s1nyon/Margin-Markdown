@@ -43,6 +43,17 @@ describe("shared annotation drafts", () => {
     expect(write.mock.calls).toEqual([[21, "b", "a"], [21, "c", "b"]]);
   });
 
+  it("does not drop an external update arriving during a write", async () => {
+    const manager = new DraftManager(async () => {
+      manager.refresh(21, "b", false);
+      manager.refresh(21, "remote", false);
+    });
+    const draft = manager.open(annotation);
+    draft.edit("b", 0);
+    expect(await draft.flush()).toBe(false);
+    expect(draft.snapshot()).toMatchObject({ status: "conflict", external: "remote", text: "b" });
+  });
+
   it("preserves failed drafts across remount and retries a failed Zotero transaction", async () => {
     const item = { isAnnotation: () => true, annotationComment: "a",
       saveTx: vi.fn().mockRejectedValueOnce(new Error("disk")).mockResolvedValueOnce(true) };

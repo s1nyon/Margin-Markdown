@@ -24,6 +24,7 @@ class SharedDraft {
   private listeners = new Set<Listener>();
   private timer?: ReturnType<typeof setTimeout>;
   private pending?: Promise<boolean>;
+  private observed?: { value: string; readOnly: boolean };
   private refs = 0;
 
   constructor(
@@ -56,7 +57,10 @@ class SharedDraft {
 
   refresh(value: string, readOnly: boolean): void {
     // Zotero also notifies about the item being saved by this instance.
-    if (this.pending) return;
+    if (this.pending) {
+      this.observed = { value, readOnly };
+      return;
+    }
     if (this.readOnly === readOnly && value === (this.external ?? this.saved)) return;
     this.readOnly = readOnly;
     if (this.text === this.saved || value === this.text) {
@@ -104,6 +108,12 @@ class SharedDraft {
           const next = this.text;
           await this.write(this.id, next, this.saved);
           this.saved = next;
+          if (this.observed) {
+            this.readOnly = this.observed.readOnly;
+            if (this.observed.value !== next) throw new CommentConflict(this.observed.value);
+            this.observed = undefined;
+            if (this.readOnly && this.saved !== this.text) return false;
+          }
         }
         return true;
       } catch (error) {
@@ -111,6 +121,7 @@ class SharedDraft {
         this.error = error instanceof Error ? error.message : "保存失败";
         return false;
       } finally {
+        this.observed = undefined;
         this.pending = undefined;
         this.notify();
       }
@@ -192,6 +203,10 @@ export class DraftManager implements DraftService {
       this.active.set(id, draft);
     }
     return draft.acquire();
+  }
+
+  has(id: number): boolean {
+    return this.active.has(id);
   }
 
   refresh(id: number, text: string, readOnly: boolean): void {

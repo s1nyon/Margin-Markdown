@@ -88,3 +88,17 @@ describe("academic Markdown", () => {
     expect(preview("$\\zmmcustom$").html).toContain("#cc0000");
   });
 });
+
+it("connects the Reader fixture, image slots, task click and shared save queue", async () => {
+  const { mockReaderBackend } = await import("./fixtures/reader");
+  const backend = mockReaderBackend();
+  const [item] = backend.list(2);
+  const draft = backend.drafts.open(item);
+  const state = draft.snapshot();
+  const rendered = preview(state.text);
+  expect(rendered.images[0].key).toBe("ABCD2345");
+  expect(draft.toggleTask(rendered.tasks[0], state.revision)).toBe(true);
+  expect(await draft.flush()).toBe(true);
+  expect(backend.list(2)[0].comment).toContain("- [x] 复核推导");
+  draft.release();
+});
