@@ -20,6 +20,8 @@ declare namespace _ZoteroTypes {
       "rendering.previewFontSize": number;
       "rendering.mathScale": number;
       "rendering.compactHeadings": boolean;
+      "rendering.breaks": boolean;
+      "rendering.allowRemoteImages": boolean;
     };
   }
 }

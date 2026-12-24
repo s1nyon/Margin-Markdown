@@ -1,8 +1,11 @@
+import type { ReaderBackend } from "../core/contracts";
+import { ZoteroImageStore } from "./image-store";
 import { CommentConflict, DraftManager } from "../core/drafts";
 import { isSupportedType, parsePosition } from "../core/annotation-model";
 import type { MarginAnnotation } from "../core/types";
 
-export class AnnotationStore {
+export class AnnotationStore implements ReaderBackend {
+  readonly images = new ZoteroImageStore();
   readonly drafts = new DraftManager((id, value, expected) =>
     this.saveComment(id, value, expected));
 
